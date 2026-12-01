@@ -222,7 +222,12 @@ impl AgentLoop {
                 "content": &response.message.content,
                 "tool_calls": &response.message.tool_calls,
                 "finish_reason": &response.finish_reason,
-                "usage": &response.token_usage,
+                "usage": {
+                    "input_tokens": response.token_usage.input_tokens,
+                    "output_tokens": response.token_usage.output_tokens,
+                    "cache_read_input_tokens": response.token_usage.cache_read_input_tokens,
+                    "cache_write_input_tokens": response.token_usage.cache_write_input_tokens,
+                },
             })
             .to_string();
             match pipeline.run_after(simulacra_hooks::verdict::Operation::Llm, &after_ctx) {

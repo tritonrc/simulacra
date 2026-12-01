@@ -176,7 +176,9 @@ Each operation type passes a JSON context. Content varies by phase:
 `agent_id` is the id of the loop that made the call, so one hook shared by a parent and its
 children can tell whose reply it saw. `finish_reason` is the provider's, as the loop keeps it:
 a reply cut off under `max_tokens` shows that reason and none of the tool calls the loop
-dropped. `usage` carries the reply's four token counts.
+dropped. A reason the loop knows is a string (`"end_turn"`, `"tool_use"`, `"max_tokens"`,
+`"stop_sequence"`, `"refusal"`); any other is `{"other": "<the provider's value>"}`. `usage`
+carries the reply's four token counts.
 
 **`spawn`:**
 - Before: `{"agent_type": "researcher", "system_prompt": "...", "budget": {...}}`
