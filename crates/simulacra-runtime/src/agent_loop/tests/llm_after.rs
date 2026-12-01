@@ -144,6 +144,7 @@ async fn llm_after_context_reports_max_tokens_with_no_truncated_tool_call() {
 
 async fn run_stream_that_signals_cancellation(
     mut provider: StreamingFakeProvider,
+    expected_deltas: &[&str],
 ) -> Vec<serde_json::Value> {
     let token = crate::CancellationToken::new(std::time::Duration::from_millis(50));
     provider.cancel_after_chunks = Some(token.clone());
@@ -157,13 +158,10 @@ async fn run_stream_that_signals_cancellation(
         }),
     );
 
-    let tool_calls = Arc::new(AtomicUsize::new(0));
     let mut tools = ToolRegistry::new();
     tools
-        .register(Box::new(CountingHitlTool {
-            calls: Arc::clone(&tool_calls),
-        }))
-        .expect("counting tool registration should succeed");
+        .register(Box::new(EchoTool))
+        .expect("echo tool registration should succeed");
 
     let config = default_config();
     let agent_id = config.agent_id.clone();
@@ -190,7 +188,6 @@ async fn run_stream_that_signals_cancellation(
     .expect("stream cancellation should return a loop result");
 
     assert_eq!(output.exit_reason, ExitReason::Cancelled);
-    assert_eq!(tool_calls.load(AtomicOrdering::SeqCst), 0);
     assert!(
         output
             .messages
@@ -202,9 +199,10 @@ async fn run_stream_that_signals_cancellation(
     while let Ok(event) = rx.try_recv() {
         events.push(event);
     }
-    assert!(
-        collect_token_texts(&events).is_empty(),
-        "a cancelled reply must not emit its text as tokens"
+    assert_eq!(
+        collect_token_texts(&events),
+        expected_deltas,
+        "the sink should receive each streamed delta once"
     );
     let entries = journal
         .read_all(&agent_id)
@@ -212,17 +210,25 @@ async fn run_stream_that_signals_cancellation(
     assert!(entries
         .iter()
         .all(|entry| !matches!(entry.entry, JournalEntryKind::LlmResponse { .. })));
+    assert!(
+        entries
+            .iter()
+            .all(|entry| !matches!(entry.entry, JournalEntryKind::ToolCall { .. })),
+        "a cancelled reply must not dispatch a tool call: {entries:?}"
+    );
 
     std::mem::take(&mut *after_contexts.lock().unwrap())
 }
 
 #[tokio::test]
 async fn llm_after_sees_a_complete_reply_whose_stream_signalled_cancellation() {
-    let mut reply = tool_call_response("counting_hitl", serde_json::json!({}));
-    reply.message.content = "reply text the cancelled turn discards".into();
-    let provider = StreamingFakeProvider::new(s059_cached_response(reply, 20, 10, 7, 3), vec![]);
+    let deltas = ["reply text ", "the cancelled turn discards"];
+    let mut reply = tool_call_response("echo", serde_json::json!({"message": "hello"}));
+    reply.message.content = deltas.concat();
+    let provider =
+        StreamingFakeProvider::new(s059_cached_response(reply, 20, 10, 7, 3), deltas.to_vec());
 
-    let contexts = run_stream_that_signals_cancellation(provider).await;
+    let contexts = run_stream_that_signals_cancellation(provider, &deltas).await;
 
     assert_eq!(
         contexts.len(),
@@ -244,10 +250,106 @@ async fn llm_after_sees_a_complete_reply_whose_stream_signalled_cancellation() {
 async fn llm_after_does_not_run_when_cancellation_leaves_the_stream_pending() {
     let provider = StreamingFakeProvider::blocking(text_response("never returned"), vec![]);
 
-    let contexts = run_stream_that_signals_cancellation(provider).await;
+    let contexts = run_stream_that_signals_cancellation(provider, &[]).await;
 
     assert!(
         contexts.is_empty(),
         "a stream that never returned has no reply for the llm after-hook: {contexts:?}"
     );
+}
+
+struct KillAfterLlmReply;
+
+const LLM_AFTER_KILL_HOOK: &str = "kill-after-llm-reply";
+const LLM_AFTER_KILL_REASON: &str = "reply violates policy";
+
+impl simulacra_hooks::HookModule for KillAfterLlmReply {
+    fn name(&self) -> &str {
+        LLM_AFTER_KILL_HOOK
+    }
+
+    fn invoke(
+        &self,
+        phase: simulacra_hooks::Phase,
+        operation: simulacra_hooks::Operation,
+        _context: &str,
+    ) -> Result<simulacra_hooks::Verdict, simulacra_hooks::HookError> {
+        assert_eq!(operation, simulacra_hooks::Operation::Llm);
+        match phase {
+            simulacra_hooks::Phase::Before => Ok(simulacra_hooks::Verdict::continue_unchanged()),
+            simulacra_hooks::Phase::After => {
+                Ok(simulacra_hooks::Verdict::Kill(LLM_AFTER_KILL_REASON.into()))
+            }
+        }
+    }
+}
+
+async fn assert_llm_after_kill_is_journaled(cancellation: Option<crate::CancellationToken>) {
+    let mut provider =
+        StreamingFakeProvider::new(text_response("provider reply"), vec!["provider reply"]);
+    provider.cancel_after_chunks = cancellation.clone();
+    let mut pipeline = simulacra_hooks::HookPipeline::new();
+    pipeline.add(simulacra_hooks::Operation::Llm, Arc::new(KillAfterLlmReply));
+
+    let config = default_config();
+    let agent_id = config.agent_id.clone();
+    let journal = Arc::new(InMemoryJournalStorage::new());
+    let mut agent = AgentLoop::new(
+        config,
+        Box::new(provider),
+        ToolRegistry::new(),
+        Box::new(PassthroughContext),
+        journal.clone(),
+        default_budget(),
+        None,
+        Some(Arc::new(pipeline)),
+    );
+    if let Some(token) = &cancellation {
+        agent.set_cancellation_token(token.clone());
+    }
+
+    let output = agent.run("check the reply policy").await.unwrap();
+    assert_eq!(
+        output.exit_reason,
+        ExitReason::PolicyKill {
+            hook: LLM_AFTER_KILL_HOOK.into(),
+            reason: LLM_AFTER_KILL_REASON.into(),
+        }
+    );
+    if let Some(token) = &cancellation {
+        assert!(token.is_cancelled());
+    }
+
+    let entries = journal.read_all(&agent_id).unwrap();
+    let audit_entries: Vec<_> = entries
+        .iter()
+        .map(|entry| &entry.entry)
+        .filter(|entry| {
+            matches!(
+                entry,
+                JournalEntryKind::HookKill { .. } | JournalEntryKind::HookDenial { .. }
+            )
+        })
+        .collect();
+    assert!(
+        matches!(
+            audit_entries.as_slice(),
+            [JournalEntryKind::HookKill { hook_name, operation, reason }]
+                if hook_name == LLM_AFTER_KILL_HOOK
+                    && operation == "llm"
+                    && reason == LLM_AFTER_KILL_REASON
+        ),
+        "expected one llm HookKill from {LLM_AFTER_KILL_HOOK} with reason \"{LLM_AFTER_KILL_REASON}\", got {audit_entries:?}"
+    );
+}
+
+#[tokio::test]
+async fn llm_after_kill_on_a_kept_reply_is_journaled() {
+    assert_llm_after_kill_is_journaled(None).await;
+}
+
+#[tokio::test]
+async fn llm_after_kill_on_a_discarded_reply_overrides_cancellation_and_is_journaled() {
+    let token = crate::CancellationToken::new(std::time::Duration::from_millis(50));
+    assert_llm_after_kill_is_journaled(Some(token)).await;
 }

@@ -242,7 +242,7 @@ impl AgentLoop {
             match pipeline.run_after(simulacra_hooks::verdict::Operation::Llm, &after_ctx) {
                 Ok(_) => {}
                 Err(simulacra_hooks::HookError::Killed { hook, reason }) => {
-                    self.journal_entry(JournalEntryKind::HookDenial {
+                    self.journal_entry(JournalEntryKind::HookKill {
                         hook_name: hook.clone(),
                         operation: "llm".into(),
                         reason: reason.clone(),
