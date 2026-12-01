@@ -175,9 +175,11 @@ Each operation type passes a JSON context. Content varies by phase:
 
 `agent_id` is the id of the loop that made the call, so one hook shared by a parent and its
 children can tell whose reply it saw. `request_model` is the model the loop was configured
-with, the same name the before context carries as `model`; the after context's `model` is the
-name the provider reported, which may differ (a dated snapshot for an alias, a gateway's routed
-model). `finish_reason` is the provider's, as the loop keeps it:
+with, the same name the before context carries as `model`. The after context's `model` is the
+reply's own (`ProviderResponse.model`), which the provider adapter fills: with the name the
+provider reported, which may differ from the configured one (a dated snapshot for an alias, a
+gateway's routed model), or with the name the adapter was built for (the Anthropic adapter when
+it streams, the OpenAI adapter when the reply names no model). `finish_reason` is the provider's, as the loop keeps it:
 a reply cut off under `max_tokens` shows that reason and none of the tool calls the loop
 dropped. A reason the loop knows is a string (`"end_turn"`, `"tool_use"`, `"max_tokens"`,
 `"stop_sequence"`, `"refusal"`); any other is `{"other": "<the provider's value>"}`. `usage`
