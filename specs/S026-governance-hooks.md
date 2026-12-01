@@ -187,11 +187,11 @@ adapter sanitized it (`"missing"` when the reply carried none). `usage`
 carries the reply's four token counts.
 
 The after hooks also run for a reply the loop received and then discards because the turn was
-cancelled while that reply was arriving. They treat it as a kept reply: a hook that kills, or
-fails, ends the turn as a kill or a hook failure. Otherwise the turn ends cancelled and keeps
-nothing of the reply's final message (text its stream already forwarded stays forwarded). Two
-cases reach no after hook: a cancellation that wins before the provider call returns, which
-leaves no reply, and a kill already pending when the call returns, which ends the turn first.
+cancelled while that reply was arriving. The chain runs exactly as it does for a kept reply,
+with the same consequences for the turn. When it lets the turn go on, the turn ends cancelled
+and keeps nothing of the reply's final message (text its stream already forwarded stays
+forwarded). No after hook runs when the provider call handed the loop no reply to act on: a
+cancellation that won before the call returned, or a kill already pending when it returned.
 
 **`spawn`:**
 - Before: `{"agent_type": "researcher", "system_prompt": "...", "budget": {...}}`
