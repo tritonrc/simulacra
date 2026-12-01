@@ -182,7 +182,8 @@ routed model) and may be empty. A hook that needs the configured name reads `req
 `finish_reason` is the provider's, as the loop keeps it:
 a reply cut off under `max_tokens` shows that reason and none of the tool calls the loop
 dropped. A reason the loop knows is a string (`"end_turn"`, `"tool_use"`, `"max_tokens"`,
-`"stop_sequence"`, `"refusal"`); any other is `{"other": "<the provider's value>"}`. `usage`
+`"stop_sequence"`, `"refusal"`); any other is `{"other": "<the provider's value>"}`, as the
+adapter sanitized it (`"missing"` when the reply carried none). `usage`
 carries the reply's four token counts.
 
 **`spawn`:**
