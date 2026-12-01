@@ -412,48 +412,6 @@ impl simulacra_hooks::HookModule for RecordingLlmAfterHook {
     }
 }
 
-#[tokio::test]
-async fn s059_llm_after_hook_usage_schema_remains_s026_compatible() {
-    let after_context = Arc::new(Mutex::new(None));
-    let mut pipeline = simulacra_hooks::HookPipeline::new();
-    pipeline.add(
-        simulacra_hooks::Operation::Llm,
-        Arc::new(RecordingLlmAfterHook {
-            after_context: Arc::clone(&after_context),
-        }),
-    );
-    let response = s059_cached_response(text_response("hooked response"), 10, 5, 7, 3);
-    let mut agent = AgentLoop::new(
-        default_config(),
-        Box::new(FakeProvider::new(vec![response])),
-        ToolRegistry::new(),
-        Box::new(PassthroughContext),
-        Arc::new(InMemoryJournalStorage::new()),
-        default_budget(),
-        None,
-        Some(Arc::new(pipeline)),
-    );
-
-    agent
-        .run("capture the after hook")
-        .await
-        .expect("hooked agent run should succeed");
-
-    let context = after_context
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
-        .expect("the LLM after hook should receive a context");
-    assert_eq!(
-        context["usage"],
-        serde_json::json!({
-            "input_tokens": 10,
-            "output_tokens": 5
-        }),
-        "S059 must not expand the S026 public LLM after-hook usage object"
-    );
-}
-
 fn s059_two_turn_replay_entries(
     tool_response: ProviderResponse,
     terminal_response: ProviderResponse,

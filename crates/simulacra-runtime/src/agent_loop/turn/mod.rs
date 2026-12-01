@@ -217,12 +217,16 @@ impl AgentLoop {
 
         if let Some(ref pipeline) = self.pipeline {
             let after_ctx = serde_json::json!({
+                "agent_id": &self.config.agent_id.0,
                 "model": &response.model,
                 "content": &response.message.content,
                 "tool_calls": &response.message.tool_calls,
+                "finish_reason": &response.finish_reason,
                 "usage": {
                     "input_tokens": response.token_usage.input_tokens,
                     "output_tokens": response.token_usage.output_tokens,
+                    "cache_read_input_tokens": response.token_usage.cache_read_input_tokens,
+                    "cache_write_input_tokens": response.token_usage.cache_write_input_tokens,
                 },
             })
             .to_string();
