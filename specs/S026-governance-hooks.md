@@ -186,6 +186,11 @@ dropped. A reason the loop knows is a string (`"end_turn"`, `"tool_use"`, `"max_
 adapter sanitized it (`"missing"` when the reply carried none). `usage`
 carries the reply's four token counts.
 
+The after hooks run for every reply the loop received from the provider, including one it then
+discards because the turn was cancelled while that reply was arriving: the turn still ends
+cancelled and keeps nothing of the reply. A cancellation that wins before the provider call
+returns leaves no reply, and no after hook runs.
+
 **`spawn`:**
 - Before: `{"agent_type": "researcher", "system_prompt": "...", "budget": {...}}`
 - After: `{"agent_type": "researcher", "result": "...", "tokens_used": 1234}`

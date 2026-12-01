@@ -385,7 +385,7 @@ async fn s059_live_agent_run_aggregates_cache_counters_without_double_charging_b
 }
 
 struct RecordingLlmAfterHook {
-    after_context: Arc<Mutex<Option<serde_json::Value>>>,
+    after_contexts: Arc<Mutex<Vec<serde_json::Value>>>,
 }
 
 impl simulacra_hooks::HookModule for RecordingLlmAfterHook {
@@ -403,10 +403,10 @@ impl simulacra_hooks::HookModule for RecordingLlmAfterHook {
         if phase == simulacra_hooks::Phase::After {
             let context =
                 serde_json::from_str(context).expect("LLM after-hook context should be JSON");
-            *self
-                .after_context
+            self.after_contexts
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(context);
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(context);
         }
         Ok(simulacra_hooks::Verdict::continue_unchanged())
     }

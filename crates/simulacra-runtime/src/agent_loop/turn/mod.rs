@@ -12,12 +12,15 @@ pub(super) struct TurnExecution {
 pub(super) enum ProviderCallOutcome {
     Response {
         // Boxed: FinishReason::Other(String) (added alongside Refusal) grew
-        // ProviderResponse past clippy's large_enum_variant threshold next to
-        // the unit `Cancelled` variant.
+        // ProviderResponse past clippy's large_enum_variant threshold.
         response: Box<simulacra_types::ProviderResponse>,
         streamed: bool,
     },
-    Cancelled,
+    /// `reply` is one the provider had fully delivered when the cancellation
+    /// was seen: the turn keeps none of it, but the `llm` after-hooks see it.
+    Cancelled {
+        reply: Option<Box<simulacra_types::ProviderResponse>>,
+    },
 }
 
 pub(super) enum ToolApprovalDecision {
@@ -203,9 +206,14 @@ impl AgentLoop {
         // hidden by the provider's concurrent terminal outcome.
         self.check_pending_spawn_hook_kill()?;
         let provider_outcome = provider_outcome?;
-        let (mut response, streamed) = match provider_outcome {
-            ProviderCallOutcome::Response { response, streamed } => (response, streamed),
-            ProviderCallOutcome::Cancelled => return Ok(Self::cancelled_execution()),
+        let (mut response, streamed, cancelled) = match provider_outcome {
+            ProviderCallOutcome::Response { response, streamed } => (response, streamed, false),
+            ProviderCallOutcome::Cancelled {
+                reply: Some(response),
+            } => (response, true, true),
+            ProviderCallOutcome::Cancelled { reply: None } => {
+                return Ok(Self::cancelled_execution());
+            }
         };
         // Runtime-wide guard: any provider (Anthropic, OpenAI, or an
         // embedder's own injected Provider) can return tool_calls alongside
@@ -245,6 +253,10 @@ impl AgentLoop {
                     return Err(RuntimeError::HookError(e.to_string()));
                 }
             }
+        }
+
+        if cancelled {
+            return Ok(Self::cancelled_execution());
         }
 
         if !streamed && !response.message.content.is_empty() {
