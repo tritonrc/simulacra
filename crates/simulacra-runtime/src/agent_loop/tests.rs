@@ -2,6 +2,7 @@ include!("tests/fakes.rs");
 include!("tests/memory_fakes.rs");
 include!("tests/test_builders.rs");
 include!("tests/basic_loop.rs");
+include!("tests/llm_after.rs");
 include!("tests/budget_context_errors.rs");
 include!("tests/clock_and_replay.rs");
 include!("tests/replay_divergence.rs");

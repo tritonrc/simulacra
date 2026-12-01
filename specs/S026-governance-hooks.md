@@ -171,7 +171,12 @@ Each operation type passes a JSON context. Content varies by phase:
 
 **`llm`:**
 - Before: `{"model": "claude-sonnet-4-6", "message_count": 12}`
-- After: `{"model": "claude-sonnet-4-6", "content": "...", "tool_calls": [...], "usage": {"input_tokens": 100, "output_tokens": 50}}`
+- After: `{"agent_id": "researcher-1", "model": "claude-sonnet-4-6", "content": "...", "tool_calls": [...], "finish_reason": "end_turn", "usage": {"input_tokens": 100, "output_tokens": 50, "cache_read_input_tokens": 0, "cache_write_input_tokens": 0}}`
+
+`agent_id` is the id of the loop that made the call, so one hook shared by a parent and its
+children can tell whose reply it saw. `finish_reason` is the provider's, as the loop keeps it:
+a reply cut off under `max_tokens` shows that reason and none of the tool calls the loop
+dropped. `usage` carries the reply's four token counts.
 
 **`spawn`:**
 - Before: `{"agent_type": "researcher", "system_prompt": "...", "budget": {...}}`
@@ -307,7 +312,9 @@ simulacra-types (leaf)
 
     When a chain returns the context it was given, the arguments reach the tool and the result
     or error reaches the caller as they were, with no round trip through the context text.
-25. Agent loop wraps `provider.chat()` through the pipeline's `llm` chain.
+25. Agent loop wraps `provider.chat()` through the pipeline's `llm` chain. The after-context
+    names the loop's agent, the reply's finish reason and all four token counts, so a hook can
+    account for a reply without reaching into the loop.
 26. `SpawnAgentTool::call()` wraps spawn through the pipeline's `spawn` chain.
 27. `UreqHttpClient::request()` wraps HTTP through the pipeline's `http_request` chain.
 28. `HookPipeline` is `Arc<HookPipeline>`, created at bootstrap.
@@ -357,6 +364,8 @@ simulacra-types (leaf)
 
 - [x] `ToolRegistry::call()` runs `tool_call` hook chain around tool invocations.
 - [x] Agent loop runs `llm` hook chain around `provider.chat()`.
+- [x] The `llm` after-context carries the loop's agent id, the reply's finish reason and its four token counts.
+- [x] A reply cut off under `max_tokens` whose tool calls the loop dropped reaches the after-hook with that finish reason and no tool calls.
 - [x] `SpawnAgentTool::call()` runs `spawn` hook chain around child agent execution.
 - [x] `UreqHttpClient::request()` runs `http_request` hook chain around outbound HTTP.
 - [x] `Kill` verdict propagates to agent loop and terminates with `exit_reason: "PolicyKill"`.
