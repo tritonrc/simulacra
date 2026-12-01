@@ -35,14 +35,16 @@ impl AgentLoop {
             };
             self.merge_provider_budget_delta(&provider_budget_before, &provider_budget);
             let Some(provider_result) = provider_result else {
-                return Ok(ProviderCallOutcome::Cancelled);
+                return Ok(ProviderCallOutcome::Cancelled { reply: None });
             };
-            let response = provider_result.map_err(RuntimeError::from)?;
+            let response = Box::new(provider_result.map_err(RuntimeError::from)?);
             if self.is_cancelled() || active_turn.state().cancelled {
-                return Ok(ProviderCallOutcome::Cancelled);
+                return Ok(ProviderCallOutcome::Cancelled {
+                    reply: Some(response),
+                });
             }
             Ok(ProviderCallOutcome::Response {
-                response: Box::new(response),
+                response,
                 streamed: true,
             })
         } else {

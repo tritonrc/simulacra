@@ -2,6 +2,7 @@ struct StreamingFakeProvider {
     response: ProviderResponse,
     events: Vec<simulacra_types::ProviderStreamEvent>,
     block_after_chunks: bool,
+    cancel_after_chunks: Option<crate::CancellationToken>,
     chat_calls: Arc<std::sync::atomic::AtomicUsize>,
     stream_calls: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -15,6 +16,7 @@ impl StreamingFakeProvider {
                 .map(|text| simulacra_types::ProviderStreamEvent::TextDelta { text: text.into() })
                 .collect(),
             block_after_chunks: false,
+            cancel_after_chunks: None,
             chat_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             stream_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
@@ -28,6 +30,7 @@ impl StreamingFakeProvider {
             response,
             events,
             block_after_chunks: false,
+            cancel_after_chunks: None,
             chat_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             stream_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
@@ -86,10 +89,15 @@ impl simulacra_types::StreamingProvider for StreamingFakeProvider {
         let response = self.response.clone();
         let events = self.events.clone();
         let block_after_chunks = self.block_after_chunks;
+        let cancel_after_chunks = self.cancel_after_chunks.clone();
         Box::pin(async move {
             for event in events {
                 sink.emit(event);
                 tokio::task::yield_now().await;
+            }
+            // Signal in the same poll that returns the response or goes pending.
+            if let Some(token) = cancel_after_chunks {
+                token.signal();
             }
             if block_after_chunks {
                 std::future::pending::<()>().await;
