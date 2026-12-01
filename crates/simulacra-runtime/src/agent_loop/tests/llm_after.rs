@@ -67,6 +67,33 @@ async fn llm_after_context_reports_agent_id_end_turn_and_all_token_counts() {
 }
 
 #[tokio::test]
+async fn llm_after_context_reports_the_configured_and_provider_reported_models() {
+    let request_model = "configured-model-alias";
+    let reported_model = "provider-model-snapshot";
+    let config = AgentLoopConfig {
+        model: request_model.into(),
+        ..default_config()
+    };
+    let response = ProviderResponse {
+        model: reported_model.into(),
+        ..text_response("hooked response")
+    };
+
+    let context = record_llm_after_context(config, response, ToolRegistry::new()).await;
+
+    assert_eq!(
+        serde_json::json!({
+            "request_model": context["request_model"],
+            "model": context["model"],
+        }),
+        serde_json::json!({
+            "request_model": request_model,
+            "model": reported_model,
+        }),
+    );
+}
+
+#[tokio::test]
 async fn llm_after_context_reports_tool_use_and_retains_the_tool_call() {
     let config = AgentLoopConfig {
         max_turns: 1,
