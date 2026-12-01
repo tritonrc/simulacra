@@ -256,6 +256,8 @@ impl AgentLoop {
         }
 
         if cancelled {
+            // A kill that arrived while the hooks ran outranks the cancellation.
+            self.check_pending_spawn_hook_kill()?;
             return Ok(Self::cancelled_execution());
         }
 

@@ -284,22 +284,24 @@ impl simulacra_hooks::HookModule for KillAfterLlmReply {
     }
 }
 
-async fn assert_llm_after_kill_is_journaled(cancellation: Option<crate::CancellationToken>) {
+async fn run_stream_with_llm_after_hook(
+    config: AgentLoopConfig,
+    journal: Arc<dyn JournalStorage>,
+    hook: Arc<dyn simulacra_hooks::HookModule>,
+    cancellation: Option<crate::CancellationToken>,
+) -> Result<AgentLoopOutput, RuntimeError> {
     let mut provider =
         StreamingFakeProvider::new(text_response("provider reply"), vec!["provider reply"]);
     provider.cancel_after_chunks = cancellation.clone();
     let mut pipeline = simulacra_hooks::HookPipeline::new();
-    pipeline.add(simulacra_hooks::Operation::Llm, Arc::new(KillAfterLlmReply));
+    pipeline.add(simulacra_hooks::Operation::Llm, hook);
 
-    let config = default_config();
-    let agent_id = config.agent_id.clone();
-    let journal = Arc::new(InMemoryJournalStorage::new());
     let mut agent = AgentLoop::new(
         config,
         Box::new(provider),
         ToolRegistry::new(),
         Box::new(PassthroughContext),
-        journal.clone(),
+        journal,
         default_budget(),
         None,
         Some(Arc::new(pipeline)),
@@ -308,7 +310,25 @@ async fn assert_llm_after_kill_is_journaled(cancellation: Option<crate::Cancella
         agent.set_cancellation_token(token.clone());
     }
 
-    let output = agent.run("check the reply policy").await.unwrap();
+    let result = agent.run("check the reply policy").await;
+    if let Some(token) = &cancellation {
+        assert!(token.is_cancelled());
+    }
+    result
+}
+
+async fn assert_llm_after_kill_is_journaled(cancellation: Option<crate::CancellationToken>) {
+    let config = default_config();
+    let agent_id = config.agent_id.clone();
+    let journal = Arc::new(InMemoryJournalStorage::new());
+    let output = run_stream_with_llm_after_hook(
+        config,
+        journal.clone(),
+        Arc::new(KillAfterLlmReply),
+        cancellation,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         output.exit_reason,
         ExitReason::PolicyKill {
@@ -316,10 +336,6 @@ async fn assert_llm_after_kill_is_journaled(cancellation: Option<crate::Cancella
             reason: LLM_AFTER_KILL_REASON.into(),
         }
     );
-    if let Some(token) = &cancellation {
-        assert!(token.is_cancelled());
-    }
-
     let entries = journal.read_all(&agent_id).unwrap();
     let audit_entries: Vec<_> = entries
         .iter()
@@ -352,4 +368,121 @@ async fn llm_after_kill_on_a_kept_reply_is_journaled() {
 async fn llm_after_kill_on_a_discarded_reply_overrides_cancellation_and_is_journaled() {
     let token = crate::CancellationToken::new(std::time::Duration::from_millis(50));
     assert_llm_after_kill_is_journaled(Some(token)).await;
+}
+
+const SPAWN_KILL_HOOK: &str = "check-settled-child";
+const SPAWN_KILL_REASON: &str = "child settlement violates policy";
+
+struct PublishSpawnKillDuringLlmAfter {
+    agent_id: AgentId,
+    journal: Arc<dyn JournalStorage>,
+}
+
+impl simulacra_hooks::HookModule for PublishSpawnKillDuringLlmAfter {
+    fn name(&self) -> &str {
+        "publish-spawn-kill"
+    }
+
+    fn invoke(
+        &self,
+        phase: simulacra_hooks::Phase,
+        operation: simulacra_hooks::Operation,
+        _context: &str,
+    ) -> Result<simulacra_hooks::Verdict, simulacra_hooks::HookError> {
+        assert_eq!(operation, simulacra_hooks::Operation::Llm);
+        if phase == simulacra_hooks::Phase::After {
+            #[cfg(feature = "spawn")]
+            crate::policy_kill::signal(
+                &self.agent_id,
+                &self.journal,
+                SPAWN_KILL_HOOK.into(),
+                SPAWN_KILL_REASON.into(),
+            );
+
+            // The default build has no live spawn publisher, but still reads spawn kills from the journal.
+            #[cfg(not(feature = "spawn"))]
+            self.journal
+                .append(simulacra_types::JournalEntry {
+                    schema_version: simulacra_types::JOURNAL_SCHEMA_VERSION,
+                    agent_id: self.agent_id.clone(),
+                    timestamp_ms: 0,
+                    entry: JournalEntryKind::HookKill {
+                        hook_name: SPAWN_KILL_HOOK.into(),
+                        operation: "spawn".into(),
+                        reason: SPAWN_KILL_REASON.into(),
+                    },
+                })
+                .expect("spawn kill should be recorded");
+        }
+        Ok(simulacra_hooks::Verdict::continue_unchanged())
+    }
+}
+
+#[tokio::test]
+async fn spawn_kill_during_the_llm_after_hook_overrides_cancellation() {
+    let config = default_config();
+    let journal: Arc<dyn JournalStorage> = Arc::new(InMemoryJournalStorage::new());
+    let hook = PublishSpawnKillDuringLlmAfter {
+        agent_id: config.agent_id.clone(),
+        journal: Arc::clone(&journal),
+    };
+    let token = crate::CancellationToken::new(std::time::Duration::from_millis(50));
+
+    let output = run_stream_with_llm_after_hook(config, journal, Arc::new(hook), Some(token))
+        .await
+        .expect("a policy kill should return a loop result");
+
+    assert_eq!(
+        output.exit_reason,
+        ExitReason::PolicyKill {
+            hook: SPAWN_KILL_HOOK.into(),
+            reason: SPAWN_KILL_REASON.into(),
+        }
+    );
+}
+
+struct FailAfterLlmReply;
+
+impl simulacra_hooks::HookModule for FailAfterLlmReply {
+    fn name(&self) -> &str {
+        "check-provider-reply"
+    }
+
+    fn invoke(
+        &self,
+        phase: simulacra_hooks::Phase,
+        operation: simulacra_hooks::Operation,
+        _context: &str,
+    ) -> Result<simulacra_hooks::Verdict, simulacra_hooks::HookError> {
+        assert_eq!(operation, simulacra_hooks::Operation::Llm);
+        match phase {
+            simulacra_hooks::Phase::Before => Ok(simulacra_hooks::Verdict::continue_unchanged()),
+            simulacra_hooks::Phase::After => Err(simulacra_hooks::HookError::ExecutionError {
+                hook: self.name().into(),
+                message: "reply check failed".into(),
+            }),
+        }
+    }
+}
+
+#[tokio::test]
+async fn llm_after_hook_error_on_a_discarded_reply_overrides_cancellation() {
+    let token = crate::CancellationToken::new(std::time::Duration::from_millis(50));
+    let error = run_stream_with_llm_after_hook(
+        default_config(),
+        Arc::new(InMemoryJournalStorage::new()),
+        Arc::new(FailAfterLlmReply),
+        Some(token),
+    )
+    .await
+    .expect_err("the run should return the hook error");
+
+    assert!(
+        matches!(
+            &error,
+            RuntimeError::HookError(message)
+                if message == "hook 'check-provider-reply' execution error: reply check failed"
+        ),
+        "unexpected run error: {error:?}"
+    );
 }
