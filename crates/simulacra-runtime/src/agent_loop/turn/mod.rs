@@ -1,6 +1,7 @@
 use super::*;
 
 mod provider;
+mod stop;
 mod tools;
 
 pub(super) struct TurnExecution {
@@ -315,14 +316,30 @@ impl AgentLoop {
 
         if response.message.tool_calls.is_empty() {
             self.check_pending_spawn_hook_kill()?;
+            let result = match self.ask_stop_hooks(&response)? {
+                Some(reason) => {
+                    messages.push(Message {
+                        role: Role::User,
+                        content: reason.clone(),
+                        tool_calls: vec![],
+                        tool_call_id: None,
+                        provider_content: vec![],
+                    });
+                    TurnResult::StopDenied {
+                        assistant_message: response.message,
+                        reason,
+                    }
+                }
+                None => TurnResult::Complete {
+                    message: response.message,
+                    finish_reason: response.finish_reason,
+                },
+            };
             if emit_turn_complete {
                 self.sink.emit(ActivityEvent::TurnComplete);
             }
             return Ok(TurnExecution {
-                result: TurnResult::Complete {
-                    message: response.message,
-                    finish_reason: response.finish_reason,
-                },
+                result,
                 token_usage: response.token_usage,
                 budget_exhausted: None,
             });

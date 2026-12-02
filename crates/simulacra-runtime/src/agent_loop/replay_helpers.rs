@@ -144,6 +144,22 @@ pub(super) fn replay_entries_match(expected: &JournalEntryKind, actual: &Journal
             ) && expected_tool == actual_tool
                 && expected_args == actual_args
         }
+        (
+            JournalEntryKind::HookDenial {
+                hook_name: expected_hook,
+                operation: expected_operation,
+                reason: expected_reason,
+            },
+            JournalEntryKind::HookDenial {
+                hook_name: actual_hook,
+                operation: actual_operation,
+                reason: actual_reason,
+            },
+        ) => {
+            expected_hook == actual_hook
+                && expected_operation == actual_operation
+                && expected_reason == actual_reason
+        }
         _ => false,
     }
 }

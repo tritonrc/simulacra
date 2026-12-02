@@ -151,4 +151,6 @@ pub struct AgentLoop {
     /// Live first-wins spawn-policy signal for this parent. This remains
     /// authoritative even when the corresponding HookKill audit append fails.
     policy_kill_signal: Arc<crate::policy_kill::PolicyKillSignal>,
+    /// Stops the `stop` chain has denied since the last one it let through.
+    stop_denials: u32,
 }
