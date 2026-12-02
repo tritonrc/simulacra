@@ -305,8 +305,8 @@ impl CliBootstrap {
     ///
     /// `operation` accepts the snake_case forms emitted by
     /// `simulacra_hooks::Operation::Display`: `tool_call`, `llm`, `spawn`,
-    /// `http_request`, and `vfs_write` (S039). Unknown values yield an empty
-    /// vec.
+    /// `http_request`, `vfs_write` (S039) and `stop`. Unknown values yield an
+    /// empty vec.
     pub fn hook_names(&self, operation: &str) -> Vec<String> {
         use simulacra_hooks::verdict::Operation;
         let op = match operation {
@@ -315,6 +315,7 @@ impl CliBootstrap {
             "spawn" => Operation::Spawn,
             "http_request" => Operation::HttpRequest,
             "vfs_write" => Operation::VfsWrite,
+            "stop" => Operation::Stop,
             _ => return vec![],
         };
         self.pipeline.hook_names(op)
@@ -910,6 +911,7 @@ pub fn bootstrap(args: &CliArgs) -> Result<CliBootstrap> {
                 (Operation::Spawn, &hooks.spawn),
                 (Operation::HttpRequest, &hooks.http_request),
                 (Operation::VfsWrite, &hooks.vfs_write),
+                (Operation::Stop, &hooks.stop),
             ] {
                 for entry in entries {
                     if entry.runtime == "js" {
@@ -3605,6 +3607,7 @@ impl HookLister for PipelineHookLister {
             "spawn" => Operation::Spawn,
             "http_request" => Operation::HttpRequest,
             "vfs_write" => Operation::VfsWrite,
+            "stop" => Operation::Stop,
             _ => return vec![],
         };
         self.0.hook_names(op)

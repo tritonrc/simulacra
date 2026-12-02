@@ -9,12 +9,12 @@
     }
 
     #[derive(Debug, Clone)]
-    struct CapturedEvent {
+    pub(super) struct CapturedEvent {
         #[allow(dead_code)]
         name: String,
-        level: String,
+        pub(super) level: String,
         current_span: Option<String>,
-        fields: std::collections::HashMap<String, String>,
+        pub(super) fields: std::collections::HashMap<String, String>,
     }
 
     struct SpanCaptureLayer {
@@ -137,6 +137,20 @@
         let default_guard = tracing::subscriber::set_default(subscriber);
         tracing::callsite::rebuild_interest_cache();
         (capture_guard, default_guard)
+    }
+
+    pub(super) async fn capture_events<T>(
+        operation: impl std::future::Future<Output = T>,
+    ) -> (T, Vec<CapturedEvent>) {
+        let (subscriber, _, events) = setup_capture();
+        let (_capture_guard, _default_guard) = install_capture(subscriber).await;
+        // With one subscriber alive, a thread that has none caches a callsite
+        // it reaches first as disabled for every thread. A second makes
+        // `tracing` ask all of them.
+        let _second = tracing::Dispatch::new(tracing_subscriber::registry::Registry::default());
+        let output = operation.await;
+        let captured = std::mem::take(&mut *events.lock().unwrap());
+        (output, captured)
     }
 
     // S010 Assertion: Agent spans use invoke_agent operation name

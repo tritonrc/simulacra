@@ -165,6 +165,16 @@ impl HookPipeline {
                             KeyValue::new("operation", operation.to_string()),
                         ],
                     );
+                    // Denying a stop buys more model calls, so a stop hook
+                    // that cannot answer does not hold the agent.
+                    if operation == Operation::Stop {
+                        warn!(
+                            hook = hook.name(),
+                            timeout_ms = timeout_ms,
+                            "Timeout in a stop hook, going on to the next one"
+                        );
+                        continue;
+                    }
                     meters.denials.add(
                         1,
                         &[

@@ -41,6 +41,7 @@ impl AgentLoop {
             hitl: None,
             spawn_hook_journal_frontier,
             policy_kill_signal,
+            stop_denials: 0,
         }
     }
 
@@ -81,6 +82,7 @@ impl AgentLoop {
             hitl: None,
             spawn_hook_journal_frontier,
             policy_kill_signal,
+            stop_denials: 0,
         }
     }
 

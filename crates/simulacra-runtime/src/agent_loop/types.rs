@@ -162,6 +162,12 @@ pub enum TurnResult {
         assistant_message: Message,
         tool_results: Vec<Message>,
     },
+    /// A `stop` hook denied the reply's stop. The loop appended `reason` to
+    /// the conversation as a user message; the caller steps again.
+    StopDenied {
+        assistant_message: Message,
+        reason: String,
+    },
     /// Budget exhausted before the turn could run.
     BudgetExhausted,
     /// Runtime cancellation was observed before starting more work.

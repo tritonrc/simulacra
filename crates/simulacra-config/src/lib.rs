@@ -369,6 +369,7 @@ impl SimulacraConfig {
                 ("spawn", &hooks.spawn),
                 ("http_request", &hooks.http_request),
                 ("vfs_write", &hooks.vfs_write),
+                ("stop", &hooks.stop),
             ] {
                 for entry in entries {
                     if !is_valid_hook_runtime(&entry.runtime) {
@@ -681,6 +682,9 @@ pub struct HooksConfig {
     /// remove that traverses a `HookedVfsLayer`.
     #[serde(default)]
     pub vfs_write: Vec<HookEntry>,
+    /// Hooks for `Operation::Stop`: asked before a reply ends an agent's run.
+    #[serde(default)]
+    pub stop: Vec<HookEntry>,
 }
 
 /// A single hook entry referencing a runtime module.
@@ -1962,6 +1966,63 @@ module = "./hooks/vfs_audit.js"
         assert!(hooks.llm.is_empty());
         assert!(hooks.spawn.is_empty());
         assert!(hooks.http_request.is_empty());
+    }
+
+    #[test]
+    fn hooks_stop_parses_the_configured_entry() {
+        let config: SimulacraConfig = toml::from_str(
+            r#"
+[project]
+name = "test"
+
+[agent_types.worker]
+model = "m"
+
+[[hooks.stop]]
+name = "check-stop"
+runtime = "js"
+module = "./hooks/check-stop.js"
+timeout_ms = 35
+"#,
+        )
+        .unwrap();
+
+        let hooks = config.hooks.unwrap();
+        let [hook] = hooks.stop.as_slice() else {
+            panic!("expected one stop hook, got {:?}", hooks.stop);
+        };
+        assert_eq!(hook.name, "check-stop");
+        assert_eq!(hook.runtime, "js");
+        assert_eq!(hook.module, "./hooks/check-stop.js");
+        assert_eq!(hook.timeout_ms, 35);
+    }
+
+    #[test]
+    fn hooks_stop_validation_names_the_operation_for_an_unknown_runtime() {
+        let config: SimulacraConfig = toml::from_str(
+            r#"
+[project]
+name = "test"
+
+[agent_types.worker]
+model = "m"
+
+[[hooks.stop]]
+name = "check-stop"
+runtime = "unknown"
+module = "./hooks/check-stop.js"
+"#,
+        )
+        .unwrap();
+
+        let error = config.validate().expect_err("unknown stop hook runtime");
+        assert!(
+            matches!(&error, ConfigError::Validation(message)
+                if message.contains("check-stop")
+                    && message.contains("(op stop)")
+                    && message.contains("unknown runtime 'unknown'")),
+            "expected a validation error naming the stop operation, got {error:?}"
+        );
     }
 
     #[test]

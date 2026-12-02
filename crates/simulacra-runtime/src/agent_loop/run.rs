@@ -152,7 +152,7 @@ impl AgentLoop {
                         used_cost: self.budget.used_cost,
                     });
                 }
-                TurnResult::ToolCallsProcessed { .. } => {}
+                TurnResult::ToolCallsProcessed { .. } | TurnResult::StopDenied { .. } => {}
                 TurnResult::BudgetExhausted => {
                     let exhausted = turn.budget_exhausted.ok_or_else(|| {
                         RuntimeError::Session(

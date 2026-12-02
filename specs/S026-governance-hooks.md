@@ -19,7 +19,8 @@ Rack-style middleware pipeline for governance hooks. Hooks wrap agent operations
 - `HookPipeline` — ordered middleware chains per operation type
 - JS hook runtime via QuickJS with timeout enforcement
 - 4 operation types: `tool_call`, `llm`, `spawn`, `http_request`
-- Each operation has before + after phases (onion model)
+- Each of those operations has before + after phases (onion model)
+- The `stop` operation, asked before a reply ends an agent's run (before phase only)
 - Verdicts: `Continue` (optionally modify), `Deny` (short-circuit), `Kill` (terminate agent)
 - `[[hooks.*]]` config section
 - Integration into `ToolRegistry`, agent loop, `SpawnAgentTool`, `UreqHttpClient`
@@ -66,6 +67,7 @@ pub enum Operation {
     Llm,
     Spawn,
     HttpRequest,
+    Stop,
 }
 ```
 
@@ -132,7 +134,7 @@ Each `invoke` call:
 2. Set interrupt callback with wall-clock deadline
 3. Evaluate the module, call `invoke(phase, operation, context)`
 4. Parse return value as verdict: `{ continue: null|string }`, `{ deny: string }`, `{ kill: string }`
-5. If timeout fires → `HookError::Timeout` → treated as `Deny` (fail closed)
+5. If timeout fires → `HookError::Timeout` → the pipeline treats it as `Deny` (fail closed), or in a `stop` chain goes on to the next hook
 6. Drop the runtime
 
 **JS hook contract:**
@@ -154,7 +156,7 @@ export function invoke(phase, operation, context) {
 | WASM (future) | Fuel metering | 100,000 | Deny (fail closed) |
 | Rust built-in (future) | None | N/A | Trusted |
 
-Configurable per-hook in `simulacra.toml`.
+Configurable per-hook in `simulacra.toml`. A `stop` chain does not deny on a timeout: see `stop` under Context schemas.
 
 ### Context schemas
 
@@ -201,6 +203,48 @@ cancellation that won before the call returned, or a kill already pending when i
 - Before: `{"url": "https://api.github.com/...", "method": "GET", "headers": {...}, "body": null}`
 - After: `{"url": "https://api.github.com/...", "method": "GET", "status": 200, "headers": {...}, "body": "..."}`
 
+**`stop`:**
+- Before: `{"agent_id": "researcher-1", "content": "...", "finish_reason": "end_turn", "denials": 0}`
+
+The loop runs the `stop` chain when a reply it keeps carries no tool call: the reply that ends
+the agent's run. `content` is that reply's text and `finish_reason` its finish reason, written
+as in the `llm` after context. `denials` is how many of this loop's stops the chain has denied
+since the last one it let through, so a hook that keeps no state can tell a first stop from a
+repeated one.
+
+`stop` has a before phase only.
+
+- `Continue` lets the run end as it would with no hook. A changed context reaches the hooks
+  after it and changes nothing else.
+- `Deny(reason)` keeps the agent going. The loop appends the reason to the conversation as a
+  user message, exactly as the hook wrote it, and the run goes on: `run` takes its next turn,
+  and `run_single_turn` returns `TurnResult::StopDenied` with the reply and the reason. The
+  denied reply stays in the conversation, and the turn and tokens it used stay spent, so the
+  budget and `max_turns` bound a chain that never lets go. The context strategy treats the
+  reply and the reason as it treats any other message.
+- `Kill(reason)` ends the run as a kill does for any operation.
+- A `stop` hook that times out does not hold the agent: the chain goes on to its next hook as
+  if that one had returned `Continue`, and the timeout is counted and logged as a warning.
+  Every other before-hook timeout denies its operation; denying here would buy more model
+  calls on the word of a hook that could not answer.
+
+The chain does not run when the turn produced no reply to end on (budget exhausted before the
+call, or a cancelled turn, one whose reply the provider had already delivered included).
+
+A spawn-policy kill that arrives while the chain runs outranks the chain's answer, whatever
+it was: the run ends as that kill, and the chain's verdict is neither journaled nor applied.
+
+On replay the record decides, as it does for a tool call's result: while recorded entries
+remain, the loop does not ask the chain. A recorded `stop` denial is denied again with the
+recorded hook name and reason, a recorded `stop` kill ends the run as that kill, and any other
+next entry means the stop was let through. A child that settled while the chain ran left its
+`SubAgentCompleted` entry before the verdict, and the loop reads past it. So a recorded stop is
+decided the same whatever `stop` hooks the replaying loop has, or with none. A stop that was
+let through leaves no entry, so where the record ends on a reply the loop asks the chain, and
+`denials` counts the denials the record held. A recorded spawn-policy kill is not replayed,
+here or at any other point of a turn: the loop reads spawn kills from the live signal and from
+the journal it writes, never from the record.
+
 ### Config
 
 ```toml
@@ -227,6 +271,12 @@ name = "url-policy"
 runtime = "js"
 module = "hooks/url-policy.js"
 timeout_ms = 50
+
+[[hooks.stop]]
+name = "tests-pass"
+runtime = "js"
+module = "hooks/tests-pass.js"
+timeout_ms = 100
 ```
 
 Config types:
@@ -237,6 +287,7 @@ pub struct HooksConfig {
     pub llm: Vec<HookEntry>,
     pub spawn: Vec<HookEntry>,
     pub http_request: Vec<HookEntry>,
+    pub stop: Vec<HookEntry>,
 }
 
 pub struct HookEntry {
@@ -256,6 +307,8 @@ pub struct HookEntry {
 **`spawn`** — `SpawnAgentTool::call()` in `simulacra-runtime`. Pipeline wraps child creation + execution.
 
 **`http_request`** — `UreqHttpClient::request()` in `simulacra-http`. Pipeline wraps the outbound HTTP call.
+
+**`stop`** — agent loop in `simulacra-runtime`. The before-chain runs after a reply with no tool call is journaled and before the turn reports the run complete.
 
 `HookPipeline` is `Arc<HookPipeline>`, created at bootstrap, passed to all integration points.
 
@@ -304,7 +357,7 @@ simulacra-types (leaf)
 19. Before calling JS `invoke`, a wall-clock deadline is set.
 20. QuickJS interrupt callback checks the deadline periodically.
 21. If the deadline passes, JS execution is terminated.
-22. A before-hook timeout is treated as `Deny` with reason `"hook timeout after {timeout_ms}ms (fail closed)"`. Fail closed.
+22. A before-hook timeout is treated as `Deny` with reason `"hook timeout after {timeout_ms}ms (fail closed)"`. Fail closed. A `stop` hook is the exception: the chain goes on to its next hook as if the timed-out one had returned `Continue`.
 23. Default timeout is 100ms if not configured.
 
 ### Integration
@@ -333,6 +386,9 @@ simulacra-types (leaf)
 26. `SpawnAgentTool::call()` wraps spawn through the pipeline's `spawn` chain.
 27. `UreqHttpClient::request()` wraps HTTP through the pipeline's `http_request` chain.
 28. `HookPipeline` is `Arc<HookPipeline>`, created at bootstrap.
+28a. The agent loop runs the `stop` before-chain when a reply it keeps carries no tool call. A
+    denial appends its reason to the conversation as a user message and the run goes on; the
+    context's `denials` counts the stops denied since the last one let through.
 29. `Kill` verdict propagates as `HookError::Killed`. Agent loop terminates with `exit_reason: "PolicyKill"`.
 
 ### Journal
@@ -342,7 +398,7 @@ simulacra-types (leaf)
 
 ### Config
 
-32. `[[hooks.tool_call]]`, `[[hooks.llm]]`, `[[hooks.spawn]]`, `[[hooks.http_request]]` sections in `simulacra.toml`.
+32. `[[hooks.tool_call]]`, `[[hooks.llm]]`, `[[hooks.spawn]]`, `[[hooks.http_request]]`, `[[hooks.stop]]` sections in `simulacra.toml`.
 33. Each entry has `name`, `runtime`, `module`, and optional `timeout_ms`.
 34. `runtime = "js"` is the only supported runtime in S026.
 35. Hooks run in config order within each operation type.
@@ -372,7 +428,7 @@ simulacra-types (leaf)
 - [x] `{ kill: "reason" }` returns `Verdict::Kill` with reason.
 - [x] Invalid return value returns `HookError::ExecutionError`.
 - [x] Each invocation uses a fresh runtime — no state between calls.
-- [x] Timeout exceeded → treated as `Deny` (fail closed).
+- [x] Timeout exceeded → treated as `Deny` (fail closed), except in a `stop` chain.
 - [x] Default timeout is 100ms.
 
 ### Integration
@@ -397,12 +453,31 @@ simulacra-types (leaf)
 - [x] An after-hook that returns text that is not JSON leaves the tool's own failure in place.
 - [x] A call whose chain returns the context unchanged passes the arguments to the tool and the result to the caller exactly as they were, including a number that does not survive a round trip through JSON text.
 
+### Stop
+
+- [x] A reply with no tool call runs the `stop` before-chain with `{"agent_id", "content", "finish_reason", "denials"}`, and a reply with a tool call does not.
+- [x] With every `stop` hook returning `Continue`, the turn completes as it does with no hook, a changed context included.
+- [x] A denied stop appends the reason as a user message after the reply, exactly as the hook wrote it, and `run_single_turn` returns `TurnResult::StopDenied` with that reply and reason.
+- [x] `run` goes on after a denied stop: the next request carries the reply and the reason, and the run ends on the first stop the chain lets through, with both replies' token usage counted.
+- [x] `denials` is 0 on a loop's first stop, counts each denial since the last stop let through, and is 0 again on the stop after one let through.
+- [x] A run whose every stop is denied ends at `max_turns` with `ExitReason::MaxTurns`.
+- [x] `Kill` from a `stop` hook ends the run with `ExitReason::PolicyKill` naming the hook.
+- [x] A `stop` hook that times out lets the stop go ahead, and a later hook in the chain still runs and may deny.
+- [x] A hook on another operation that times out in the before phase still denies.
+- [x] The chain does not run for a turn that ends budget-exhausted or cancelled, a cancelled turn whose reply the provider had already delivered included.
+- [x] A spawn-policy kill that arrives while the `stop` chain runs ends the run with `ExitReason::PolicyKill` naming the spawn hook, whether the chain let the stop through, denied it or killed, and no `stop` verdict is journaled.
+- [x] A replayed run denies a recorded denied stop again and follows its record to the end without asking the chain, with a hook that would let the stop through and with no hooks at all.
+- [x] A replayed run ends on a recorded `stop` kill with `ExitReason::PolicyKill` naming the recorded hook.
+- [x] A replayed run finds a recorded `stop` denial or kill behind the `SubAgentCompleted` entry of a child that settled while the chain ran.
+- [x] A replayed run whose record ends on a reply asks the chain about that stop, and one whose record ends on a denial asks it about the next with `denials` counting the recorded denial.
+
 ### Config
 
 - [x] `[[hooks.tool_call]]` section is parsed into hook entries.
 - [x] `[[hooks.llm]]` section is parsed into hook entries.
 - [x] `[[hooks.spawn]]` section is parsed into hook entries.
 - [x] `[[hooks.http_request]]` section is parsed into hook entries.
+- [x] `[[hooks.stop]]` section is parsed into hook entries, and a hook named there is in the bootstrapped pipeline's `stop` chain.
 - [x] Missing hook sections mean no hooks (operations run unmediated).
 - [x] Invalid runtime value returns a config error.
 
@@ -410,6 +485,7 @@ simulacra-types (leaf)
 
 - [x] `Deny` verdict produces a `HookDenial` journal entry with hook name, operation, reason.
 - [x] `Kill` verdict produces a `HookKill` journal entry with hook name, operation, reason.
+- [x] A denied stop produces a `HookDenial` entry and a killed one a `HookKill` entry, each with the hook's name, operation `stop` and the reason.
 
 ## Observability (see S010)
 
@@ -418,6 +494,7 @@ simulacra-types (leaf)
 - [x] `simulacra.hooks.denials` counter with `hook`, `operation` labels.
 - [x] `simulacra.hooks.timeouts` counter with `hook`, `operation` labels.
 - [x] `tracing::info!` on deny or kill with reason.
-- [x] `tracing::warn!` on timeout (treated as deny).
+- [x] `tracing::warn!` on timeout (treated as deny, or in a `stop` chain passed over).
 - [x] A denied tool call logs one ERROR event `hook denied tool call` with `gen_ai.tool.name`, `simulacra.hook.name` and `error`, and no `tool error` event.
 - [x] `tracing::debug!` on each hook invocation.
+- [x] A denied stop logs one INFO event `hook denied stop` with `simulacra.agent.id`, `simulacra.hook.name` and `reason`.
