@@ -144,6 +144,10 @@
     ) -> (T, Vec<CapturedEvent>) {
         let (subscriber, _, events) = setup_capture();
         let (_capture_guard, _default_guard) = install_capture(subscriber).await;
+        // With one subscriber alive, a thread that has none caches a callsite
+        // it reaches first as disabled for every thread. A second makes
+        // `tracing` ask all of them.
+        let _second = tracing::Dispatch::new(tracing_subscriber::registry::Registry::default());
         let output = operation.await;
         let captured = std::mem::take(&mut *events.lock().unwrap());
         (output, captured)
