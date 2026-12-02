@@ -238,12 +238,12 @@ On replay the record decides, as it does for a tool call's result: while recorde
 remain, the loop does not ask the chain. A recorded `stop` denial is denied again with the
 recorded hook name and reason, a recorded `stop` kill ends the run as that kill, and any other
 next entry means the stop was let through. A child that settled while the chain ran left its
-`SubAgentCompleted` entry before the verdict, and the loop reads past it. So a recorded stop
-is decided the same whatever `stop` hooks the replaying loop has, or with none. A stop that
-was let through leaves no entry, so where the record ends on a reply the loop asks the chain,
-and `denials` counts the denials the record held. A recorded spawn-policy kill is not replayed, here or at
-any other point of a turn: the loop reads spawn kills from the live signal and from the
-journal it writes, never from the record.
+`SubAgentCompleted` entry before the verdict, and the loop reads past it. So a recorded stop is
+decided the same whatever `stop` hooks the replaying loop has, or with none. A stop that was
+let through leaves no entry, so where the record ends on a reply the loop asks the chain, and
+`denials` counts the denials the record held. A recorded spawn-policy kill is not replayed,
+here or at any other point of a turn: the loop reads spawn kills from the live signal and from
+the journal it writes, never from the record.
 
 ### Config
 
