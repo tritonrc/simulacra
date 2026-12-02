@@ -16,98 +16,154 @@ async fn record_denied_then_allowed_stop() -> (AgentLoopOutput, Vec<JournalEntry
     (output, entries)
 }
 
-fn replay_stops(
-    entries: Vec<JournalEntry>,
-    verdicts: impl IntoIterator<Item = Result<Verdict, HookError>>,
-) -> (StopFixture, Arc<ScriptedStopHook>) {
-    let hook = ScriptedStopHook::new(STOP_HOOK, verdicts);
-    let mut replay = stop_loop(default_config(), vec![], std::slice::from_ref(&hook));
-    replay.agent.replay = Some(JournalReplayIterator::new(entries));
-    (replay, hook)
-}
-
-fn stop_denial_was_recorded(entries: &[JournalEntry]) -> bool {
-    entries.iter().any(|entry| {
-        matches!(
-            &entry.entry,
-            JournalEntryKind::HookDenial { hook_name, operation, reason }
-                if hook_name == STOP_HOOK && operation == "stop" && reason == DENIAL_REASON
-        )
-    })
-}
-
-fn assert_stop_replay_diverged<T>(result: Result<T, RuntimeError>) {
-    let Err(error) = result else {
-        panic!("expected stop replay divergence, but replay succeeded");
-    };
-    assert!(
-        matches!(&error, RuntimeError::Journal(_))
-            && error.to_string().contains("replay divergence"),
-        "expected stop replay divergence, got {error}"
+fn replay_without_hooks(entries: Vec<JournalEntry>) -> StopFixture {
+    let config = default_config();
+    let agent_id = config.agent_id.clone();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let journal = Arc::new(InMemoryJournalStorage::new());
+    let agent = AgentLoop::with_clock_and_replay(
+        config,
+        Box::new(RecordingProvider {
+            provider: FakeProvider::new(vec![]),
+            requests: requests.clone(),
+        }),
+        ToolRegistry::new(),
+        Box::new(PassthroughContext),
+        journal.clone(),
+        default_budget(),
+        Box::new(FixedClock(1000)),
+        Some(entries),
     );
+    StopFixture {
+        agent,
+        requests,
+        journal,
+        agent_id,
+    }
+}
+
+fn assert_same_run(replayed: &AgentLoopOutput, live: &AgentLoopOutput) {
+    assert_eq!(replayed.exit_reason, live.exit_reason);
+    assert_eq!(replayed.used_turns, live.used_turns);
+    assert_eq!(json!(replayed.messages), json!(live.messages));
+    assert_eq!(json!(replayed.token_usage), json!(live.token_usage));
 }
 
 #[tokio::test]
-async fn replay_reproduces_a_denied_stop_without_calling_the_provider() {
-    let (output, entries) = record_denied_then_allowed_stop().await;
-    let recorded_denial = stop_denial_was_recorded(&entries);
-    let (mut replay, hook) = replay_stops(entries, [deny_stop(), continue_stop()]);
+async fn replay_reproduces_a_denied_stop_without_hooks_or_provider_calls() {
+    let (live, entries) = record_denied_then_allowed_stop().await;
+    let mut replay = replay_without_hooks(entries);
 
     let replayed = replay.agent.run(TASK).await.unwrap();
 
-    assert!(recorded_denial, "live run did not record the stop denial");
-    assert_eq!(replayed.exit_reason, ExitReason::Complete);
-    assert_eq!(replayed.exit_reason, output.exit_reason);
-    assert_eq!(json!(replayed.messages), json!(output.messages));
-    assert_eq!(json!(replayed.token_usage), json!(output.token_usage));
-    assert_eq!(replayed.used_turns, output.used_turns);
-    assert_eq!(replayed.used_cost, output.used_cost);
+    assert_same_run(&replayed, &live);
     assert!(replay.requests.lock().unwrap().is_empty());
     assert!(replay.agent.replay.as_ref().unwrap().at_frontier());
+    let entries = replay.journal.read_all(&replay.agent_id).unwrap();
+    assert!(entries.iter().any(|entry| matches!(
+        &entry.entry,
+        JournalEntryKind::HookDenial { hook_name, operation, reason }
+            if hook_name == STOP_HOOK && operation == "stop" && reason == DENIAL_REASON
+    )));
+}
+
+#[tokio::test]
+async fn replay_uses_recorded_stops_without_asking_the_configured_hook() {
+    let (live, mut entries) = record_denied_then_allowed_stop().await;
+    // A later turn puts the final reply before the frontier as well.
+    entries.push(JournalEntry {
+        entry: JournalEntryKind::TurnStart,
+        ..entries.last().unwrap().clone()
+    });
+    let hook = ScriptedStopHook::new("allow-final-reply", [continue_stop(), continue_stop()]);
+    let mut replay = stop_loop(default_config(), vec![], std::slice::from_ref(&hook));
+    replay.agent.replay = Some(JournalReplayIterator::new(entries));
+
+    let result = replay.agent.run(TASK).await;
+
+    assert!(
+        hook.contexts().is_empty(),
+        "recorded stops should bypass the configured hook, got {:?}",
+        hook.contexts()
+    );
+    assert_same_run(&result.unwrap(), &live);
+}
+
+#[tokio::test]
+async fn replay_ends_on_a_recorded_stop_kill_without_hooks_or_provider_calls() {
+    let hook = ScriptedStopHook::new(STOP_HOOK, [Ok(Verdict::Kill(KILL_REASON.into()))]);
+    let mut live = stop_loop(default_config(), vec![text_response(FIRST_REPLY)], &[hook]);
+    live.agent.run(TASK).await.unwrap();
+    let mut replay = replay_without_hooks(live.journal.read_all(&live.agent_id).unwrap());
+
+    let replayed = replay.agent.run(TASK).await.unwrap();
+
+    assert_eq!(
+        replayed.exit_reason,
+        ExitReason::PolicyKill {
+            hook: STOP_HOOK.into(),
+            reason: KILL_REASON.into(),
+        }
+    );
+    assert!(replay.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn replay_at_the_reply_frontier_asks_the_hook_and_continues_live_after_denial() {
+    let (_, mut entries) = record_denied_then_allowed_stop().await;
+    let reply = entries
+        .iter()
+        .position(|entry| matches!(entry.entry, JournalEntryKind::LlmResponse { .. }))
+        .unwrap();
+    entries.truncate(reply + 1);
+    let hook = ScriptedStopHook::new(STOP_HOOK, [deny_stop(), continue_stop()]);
+    let mut replay = stop_loop(
+        default_config(),
+        vec![text_response(FINAL_REPLY)],
+        std::slice::from_ref(&hook),
+    );
+    replay.agent.replay = Some(JournalReplayIterator::new(entries));
+
+    let replayed = replay.agent.run(TASK).await.unwrap();
+
+    assert_eq!(replayed.exit_reason, ExitReason::Complete);
+    assert_eq!(
+        hook.contexts().first().unwrap(),
+        &stop_context(&replay.agent_id.0, FIRST_REPLY, "end_turn", 0)
+    );
+    let requests = replay.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        json!(requests[0].last().unwrap()),
+        json!(user_message(DENIAL_REASON))
+    );
+}
+
+#[tokio::test]
+async fn replay_at_the_denial_frontier_counts_the_recorded_denial_in_the_live_stop() {
+    let (_, mut entries) = record_denied_then_allowed_stop().await;
+    let denial = entries
+        .iter()
+        .position(|entry| {
+            matches!(&entry.entry,
+                JournalEntryKind::HookDenial { operation, .. } if operation == "stop"
+            )
+        })
+        .unwrap();
+    entries.truncate(denial + 1);
+    let hook = ScriptedStopHook::new(STOP_HOOK, [continue_stop()]);
+    let mut replay = stop_loop(
+        default_config(),
+        vec![text_response(FINAL_REPLY)],
+        std::slice::from_ref(&hook),
+    );
+    replay.agent.replay = Some(JournalReplayIterator::new(entries));
+
+    let result = replay.agent.run(TASK).await;
+
     assert_eq!(
         hook.contexts(),
-        [
-            stop_context(&replay.agent_id.0, FIRST_REPLY, "end_turn", 0),
-            stop_context(&replay.agent_id.0, FINAL_REPLY, "end_turn", 1),
-        ]
+        [stop_context(&replay.agent_id.0, FINAL_REPLY, "end_turn", 1)]
     );
-}
-
-#[tokio::test]
-async fn replay_diverges_when_the_hook_allows_a_recorded_denial() {
-    let (_, entries) = record_denied_then_allowed_stop().await;
-    let recorded_denial = stop_denial_was_recorded(&entries);
-    let (mut replay, _) = replay_stops(entries, [continue_stop()]);
-
-    assert_stop_replay_diverged(replay.agent.run(TASK).await);
-    assert!(recorded_denial, "live run did not record the stop denial");
-    assert!(replay.requests.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn replay_diverges_when_the_hook_denies_an_allowed_stop_before_later_entries() {
-    let next_task = "Check it again";
-    let hook = ScriptedStopHook::new(STOP_HOOK, [continue_stop(), continue_stop()]);
-    let mut live = stop_loop(
-        default_config(),
-        vec![text_response(FIRST_REPLY), text_response(FINAL_REPLY)],
-        &[hook],
-    );
-    let mut messages = vec![user_message(TASK)];
-    assert!(matches!(
-        live.agent.run_single_turn(&mut messages).await.unwrap(),
-        TurnResult::Complete { .. }
-    ));
-    messages.push(user_message(next_task));
-    assert!(matches!(
-        live.agent.run_single_turn(&mut messages).await.unwrap(),
-        TurnResult::Complete { .. }
-    ));
-
-    let entries = live.journal.read_all(&live.agent_id).unwrap();
-    let (mut replay, _) = replay_stops(entries, [deny_stop()]);
-    let mut messages = vec![user_message(TASK)];
-
-    assert_stop_replay_diverged(replay.agent.run_single_turn(&mut messages).await);
-    assert!(replay.requests.lock().unwrap().is_empty());
+    assert_eq!(result.unwrap().exit_reason, ExitReason::Complete);
 }

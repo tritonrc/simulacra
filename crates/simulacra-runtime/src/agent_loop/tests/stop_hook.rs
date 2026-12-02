@@ -11,6 +11,8 @@ mod continuation;
 mod observability;
 #[path = "stop_hook/replay.rs"]
 mod replay;
+#[path = "stop_hook/spawn_kill.rs"]
+mod spawn_kill;
 
 const STOP_HOOK: &str = "check-final-reply";
 const DENIAL_REASON: &str = "Please finish the summary.\nInclude the sources.";

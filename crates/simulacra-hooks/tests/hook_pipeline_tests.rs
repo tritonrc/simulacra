@@ -298,7 +298,10 @@ fn no_hooks_for_operation_passes_through() {
     assert_eq!(ctx, "ctx");
 }
 
-struct TimingOutHook;
+#[derive(Default)]
+struct TimingOutHook {
+    invocations: AtomicUsize,
+}
 
 impl HookModule for TimingOutHook {
     fn name(&self) -> &str {
@@ -312,6 +315,7 @@ impl HookModule for TimingOutHook {
         _context: &str,
     ) -> Result<Verdict, HookError> {
         assert_eq!(phase, Phase::Before);
+        self.invocations.fetch_add(1, Ordering::SeqCst);
         Err(HookError::Timeout {
             hook: self.name().into(),
             timeout_ms: 25,
@@ -322,7 +326,7 @@ impl HookModule for TimingOutHook {
 #[test]
 fn tool_call_is_denied_when_its_before_hook_times_out() {
     let mut pipeline = HookPipeline::new();
-    pipeline.add(Operation::ToolCall, Arc::new(TimingOutHook));
+    pipeline.add(Operation::ToolCall, Arc::new(TimingOutHook::default()));
 
     let (verdict, context) = pipeline.run_before(Operation::ToolCall, "{}").unwrap();
 
@@ -336,10 +340,12 @@ fn tool_call_is_denied_when_its_before_hook_times_out() {
 #[test]
 fn stop_continues_when_its_only_hook_times_out() {
     let mut pipeline = HookPipeline::new();
-    pipeline.add(Operation::Stop, Arc::new(TimingOutHook));
+    let hook = Arc::new(TimingOutHook::default());
+    pipeline.add(Operation::Stop, hook.clone());
 
     let (verdict, context) = pipeline.run_before(Operation::Stop, "{}").unwrap();
 
     assert_eq!(verdict, Verdict::continue_unchanged());
     assert_eq!(context, "{}");
+    assert_eq!(hook.invocations.load(Ordering::SeqCst), 1);
 }

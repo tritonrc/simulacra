@@ -211,3 +211,54 @@ async fn stop_hook_skips_a_turn_cancelled_before_the_provider_call() {
         "only the uncancelled turn should reach the stop chain"
     );
 }
+
+#[tokio::test]
+async fn stop_hook_skips_a_cancelled_turn_with_a_delivered_reply() {
+    let reply = "Final reply";
+    let token = crate::CancellationToken::new(std::time::Duration::ZERO);
+
+    for (cancellation, expected_exit) in [
+        (None, ExitReason::Complete),
+        (Some(token), ExitReason::Cancelled),
+    ] {
+        let mut provider = StreamingFakeProvider::new(text_response(reply), vec![reply]);
+        provider.cancel_after_chunks = cancellation.clone();
+
+        let hook = ScriptedStopHook::new(STOP_HOOK, [continue_stop()]);
+        let after_contexts = Arc::new(Mutex::new(Vec::new()));
+        let mut pipeline = HookPipeline::new();
+        pipeline.add(Operation::Stop, hook.clone());
+        pipeline.add(
+            Operation::Llm,
+            Arc::new(RecordingLlmAfterHook {
+                after_contexts: after_contexts.clone(),
+            }),
+        );
+        let config = default_config();
+        let agent_id = config.agent_id.clone();
+        let mut agent = AgentLoop::new(
+            config,
+            Box::new(provider),
+            ToolRegistry::new(),
+            Box::new(PassthroughContext),
+            Arc::new(InMemoryJournalStorage::new()),
+            default_budget(),
+            None,
+            Some(Arc::new(pipeline)),
+        );
+        let expected_contexts = if let Some(token) = cancellation {
+            agent.set_cancellation_token(token);
+            vec![]
+        } else {
+            vec![stop_context(&agent_id.0, reply, "end_turn", 0)]
+        };
+
+        let output = agent.run("Give me a reply.").await.unwrap();
+
+        assert_eq!(output.exit_reason, expected_exit);
+        let after_contexts = after_contexts.lock().unwrap();
+        assert_eq!(after_contexts.len(), 1);
+        assert_eq!(after_contexts[0]["content"], reply);
+        assert_eq!(hook.contexts(), expected_contexts);
+    }
+}
