@@ -297,3 +297,49 @@ fn no_hooks_for_operation_passes_through() {
     assert_eq!(verdict, Verdict::continue_unchanged());
     assert_eq!(ctx, "ctx");
 }
+
+struct TimingOutHook;
+
+impl HookModule for TimingOutHook {
+    fn name(&self) -> &str {
+        "deadline"
+    }
+
+    fn invoke(
+        &self,
+        phase: Phase,
+        _operation: Operation,
+        _context: &str,
+    ) -> Result<Verdict, HookError> {
+        assert_eq!(phase, Phase::Before);
+        Err(HookError::Timeout {
+            hook: self.name().into(),
+            timeout_ms: 25,
+        })
+    }
+}
+
+#[test]
+fn tool_call_is_denied_when_its_before_hook_times_out() {
+    let mut pipeline = HookPipeline::new();
+    pipeline.add(Operation::ToolCall, Arc::new(TimingOutHook));
+
+    let (verdict, context) = pipeline.run_before(Operation::ToolCall, "{}").unwrap();
+
+    assert_eq!(
+        verdict,
+        Verdict::Deny("hook timeout after 25ms (fail closed)".into())
+    );
+    assert_eq!(context, "{}");
+}
+
+#[test]
+fn stop_continues_when_its_only_hook_times_out() {
+    let mut pipeline = HookPipeline::new();
+    pipeline.add(Operation::Stop, Arc::new(TimingOutHook));
+
+    let (verdict, context) = pipeline.run_before(Operation::Stop, "{}").unwrap();
+
+    assert_eq!(verdict, Verdict::continue_unchanged());
+    assert_eq!(context, "{}");
+}

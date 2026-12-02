@@ -1969,6 +1969,63 @@ module = "./hooks/vfs_audit.js"
     }
 
     #[test]
+    fn hooks_stop_parses_the_configured_entry() {
+        let config: SimulacraConfig = toml::from_str(
+            r#"
+[project]
+name = "test"
+
+[agent_types.worker]
+model = "m"
+
+[[hooks.stop]]
+name = "check-stop"
+runtime = "js"
+module = "./hooks/check-stop.js"
+timeout_ms = 35
+"#,
+        )
+        .unwrap();
+
+        let hooks = config.hooks.unwrap();
+        let [hook] = hooks.stop.as_slice() else {
+            panic!("expected one stop hook, got {:?}", hooks.stop);
+        };
+        assert_eq!(hook.name, "check-stop");
+        assert_eq!(hook.runtime, "js");
+        assert_eq!(hook.module, "./hooks/check-stop.js");
+        assert_eq!(hook.timeout_ms, 35);
+    }
+
+    #[test]
+    fn hooks_stop_validation_names_the_operation_for_an_unknown_runtime() {
+        let config: SimulacraConfig = toml::from_str(
+            r#"
+[project]
+name = "test"
+
+[agent_types.worker]
+model = "m"
+
+[[hooks.stop]]
+name = "check-stop"
+runtime = "unknown"
+module = "./hooks/check-stop.js"
+"#,
+        )
+        .unwrap();
+
+        let error = config.validate().expect_err("unknown stop hook runtime");
+        assert!(
+            matches!(&error, ConfigError::Validation(message)
+                if message.contains("check-stop")
+                    && message.contains("(op stop)")
+                    && message.contains("unknown runtime 'unknown'")),
+            "expected a validation error naming the stop operation, got {error:?}"
+        );
+    }
+
+    #[test]
     fn hooks_section_absent_defaults_to_none() {
         let toml_str = r#"
 [project]
