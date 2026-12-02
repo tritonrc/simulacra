@@ -49,9 +49,34 @@ fn assert_same_run(replayed: &AgentLoopOutput, live: &AgentLoopOutput) {
     assert_eq!(json!(replayed.token_usage), json!(live.token_usage));
 }
 
-#[tokio::test]
-async fn replay_reproduces_a_denied_stop_without_hooks_or_provider_calls() {
-    let (live, entries) = record_denied_then_allowed_stop().await;
+fn insert_child_completion_before_stop_verdict(entries: &mut Vec<JournalEntry>) {
+    let verdict = entries
+        .iter()
+        .position(|entry| {
+            matches!(
+                &entry.entry,
+                JournalEntryKind::HookDenial { operation, .. }
+                    | JournalEntryKind::HookKill { operation, .. } if operation == "stop"
+            )
+        })
+        .unwrap();
+    entries.insert(
+        verdict,
+        JournalEntry {
+            entry: JournalEntryKind::SubAgentCompleted {
+                child_id: AgentId("settled-child".into()),
+                success: true,
+            },
+            ..entries[verdict].clone()
+        },
+    );
+}
+
+async fn assert_replay_reproduces_denied_stop(child_settled: bool) {
+    let (live, mut entries) = record_denied_then_allowed_stop().await;
+    if child_settled {
+        insert_child_completion_before_stop_verdict(&mut entries);
+    }
     let mut replay = replay_without_hooks(entries);
 
     let replayed = replay.agent.run(TASK).await.unwrap();
@@ -65,6 +90,16 @@ async fn replay_reproduces_a_denied_stop_without_hooks_or_provider_calls() {
         JournalEntryKind::HookDenial { hook_name, operation, reason }
             if hook_name == STOP_HOOK && operation == "stop" && reason == DENIAL_REASON
     )));
+}
+
+#[tokio::test]
+async fn replay_reproduces_a_denied_stop_without_hooks_or_provider_calls() {
+    assert_replay_reproduces_denied_stop(false).await;
+}
+
+#[tokio::test]
+async fn replay_reproduces_a_denied_stop_after_a_child_completion() {
+    assert_replay_reproduces_denied_stop(true).await;
 }
 
 #[tokio::test]
@@ -89,12 +124,15 @@ async fn replay_uses_recorded_stops_without_asking_the_configured_hook() {
     assert_same_run(&result.unwrap(), &live);
 }
 
-#[tokio::test]
-async fn replay_ends_on_a_recorded_stop_kill_without_hooks_or_provider_calls() {
+async fn assert_replay_ends_on_recorded_stop_kill(child_settled: bool) {
     let hook = ScriptedStopHook::new(STOP_HOOK, [Ok(Verdict::Kill(KILL_REASON.into()))]);
     let mut live = stop_loop(default_config(), vec![text_response(FIRST_REPLY)], &[hook]);
     live.agent.run(TASK).await.unwrap();
-    let mut replay = replay_without_hooks(live.journal.read_all(&live.agent_id).unwrap());
+    let mut entries = live.journal.read_all(&live.agent_id).unwrap();
+    if child_settled {
+        insert_child_completion_before_stop_verdict(&mut entries);
+    }
+    let mut replay = replay_without_hooks(entries);
 
     let replayed = replay.agent.run(TASK).await.unwrap();
 
@@ -106,6 +144,16 @@ async fn replay_ends_on_a_recorded_stop_kill_without_hooks_or_provider_calls() {
         }
     );
     assert!(replay.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn replay_ends_on_a_recorded_stop_kill_without_hooks_or_provider_calls() {
+    assert_replay_ends_on_recorded_stop_kill(false).await;
+}
+
+#[tokio::test]
+async fn replay_ends_on_a_recorded_stop_kill_after_a_child_completion() {
+    assert_replay_ends_on_recorded_stop_kill(true).await;
 }
 
 #[tokio::test]

@@ -65,6 +65,18 @@ async fn assert_spawn_kill_overrides_stop_verdict(verdict: Verdict) {
             reason: SPAWN_KILL_REASON.into(),
         }
     );
+    let entries = fixture.journal.read_all(&fixture.agent_id).unwrap();
+    let stop_verdict = entries.iter().find(|entry| {
+        matches!(
+            &entry.entry,
+            JournalEntryKind::HookDenial { operation, .. }
+                | JournalEntryKind::HookKill { operation, .. } if operation == "stop"
+        )
+    });
+    assert!(
+        stop_verdict.is_none(),
+        "spawn kill should prevent journaling a stop verdict, got {stop_verdict:?}"
+    );
 }
 
 #[tokio::test]
@@ -75,4 +87,9 @@ async fn spawn_kill_during_the_stop_hook_overrides_continue() {
 #[tokio::test]
 async fn spawn_kill_during_the_stop_hook_overrides_denial() {
     assert_spawn_kill_overrides_stop_verdict(Verdict::Deny(DENIAL_REASON.into())).await;
+}
+
+#[tokio::test]
+async fn spawn_kill_during_the_stop_hook_overrides_kill() {
+    assert_spawn_kill_overrides_stop_verdict(Verdict::Kill(KILL_REASON.into())).await;
 }
