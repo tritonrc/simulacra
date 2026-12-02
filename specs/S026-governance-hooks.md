@@ -19,8 +19,8 @@ Rack-style middleware pipeline for governance hooks. Hooks wrap agent operations
 - `HookPipeline` — ordered middleware chains per operation type
 - JS hook runtime via QuickJS with timeout enforcement
 - 4 operation types: `tool_call`, `llm`, `spawn`, `http_request`
-- Each operation has before + after phases (onion model)
-- A fifth operation, `stop`, asked before a reply ends an agent's run (before phase only)
+- Each of those operations has before + after phases (onion model)
+- The `stop` operation, asked before a reply ends an agent's run (before phase only)
 - Verdicts: `Continue` (optionally modify), `Deny` (short-circuit), `Kill` (terminate agent)
 - `[[hooks.*]]` config section
 - Integration into `ToolRegistry`, agent loop, `SpawnAgentTool`, `UreqHttpClient`
@@ -134,7 +134,7 @@ Each `invoke` call:
 2. Set interrupt callback with wall-clock deadline
 3. Evaluate the module, call `invoke(phase, operation, context)`
 4. Parse return value as verdict: `{ continue: null|string }`, `{ deny: string }`, `{ kill: string }`
-5. If timeout fires → `HookError::Timeout` → treated as `Deny` (fail closed)
+5. If timeout fires → `HookError::Timeout` → the pipeline treats it as `Deny` (fail closed), or in a `stop` chain goes on to the next hook
 6. Drop the runtime
 
 **JS hook contract:**
@@ -156,7 +156,7 @@ export function invoke(phase, operation, context) {
 | WASM (future) | Fuel metering | 100,000 | Deny (fail closed) |
 | Rust built-in (future) | None | N/A | Trusted |
 
-Configurable per-hook in `simulacra.toml`.
+Configurable per-hook in `simulacra.toml`. A `stop` chain does not deny on a timeout: see `stop` under Context schemas.
 
 ### Context schemas
 
@@ -219,7 +219,8 @@ repeated one.
   user message, exactly as the hook wrote it, and the run goes on: `run` takes its next turn,
   and `run_single_turn` returns `TurnResult::StopDenied` with the reply and the reason. The
   denied reply stays in the conversation, and the turn and tokens it used stay spent, so the
-  budget and `max_turns` bound a chain that never lets go.
+  budget and `max_turns` bound a chain that never lets go. The context strategy treats the
+  reply and the reason as it treats any other message.
 - `Kill(reason)` ends the run as a kill does for any operation.
 - A `stop` hook that times out does not hold the agent: the chain goes on to its next hook as
   if that one had returned `Continue`, and the timeout is counted and logged as a warning.
@@ -227,12 +228,17 @@ repeated one.
   calls on the word of a hook that could not answer.
 
 The chain does not run when the turn produced no reply to end on (budget exhausted before the
-call, or a cancelled turn).
+call, or a cancelled turn, one whose reply the provider had already delivered included).
 
-On replay the chain runs as it does live, as the `llm` chain does, and the loop holds the run
-to its record: a denial is checked against the recorded entry like the other entries the loop
-journals mid-run, and letting through a stop the record shows denied or killed is a replay
-divergence.
+A spawn-policy kill that arrives while the chain runs outranks the chain's answer, as it
+outranks every other way a turn ends.
+
+On replay the record decides, as it does for a tool call's result: while recorded entries
+remain, the loop does not ask the chain. A recorded `stop` denial is denied again with the
+recorded hook name and reason, a recorded `stop` kill ends the run as that kill, and any other
+next entry means the stop was let through. So a run replays the same with different hooks or
+with none. Where the record ends before a stop was decided, the loop asks the chain, and
+`denials` counts the denials the record held.
 
 ### Config
 
@@ -346,7 +352,7 @@ simulacra-types (leaf)
 19. Before calling JS `invoke`, a wall-clock deadline is set.
 20. QuickJS interrupt callback checks the deadline periodically.
 21. If the deadline passes, JS execution is terminated.
-22. A before-hook timeout is treated as `Deny` with reason `"hook timeout after {timeout_ms}ms (fail closed)"`. Fail closed. A `stop` hook is the exception: its timeout lets the stop go ahead.
+22. A before-hook timeout is treated as `Deny` with reason `"hook timeout after {timeout_ms}ms (fail closed)"`. Fail closed. A `stop` hook is the exception: the chain goes on to its next hook as if the timed-out one had returned `Continue`.
 23. Default timeout is 100ms if not configured.
 
 ### Integration
@@ -453,9 +459,11 @@ simulacra-types (leaf)
 - [ ] `Kill` from a `stop` hook ends the run with `ExitReason::PolicyKill` naming the hook.
 - [ ] A `stop` hook that times out lets the stop go ahead, and a later hook in the chain still runs and may deny.
 - [ ] A hook on another operation that times out in the before phase still denies.
-- [ ] The chain does not run for a turn that ends budget-exhausted or cancelled.
-- [ ] A replayed run whose hook gives the recorded denial follows its record to the end.
-- [ ] A replayed run whose hook lets through a stop the record shows denied fails with a replay divergence, and so does one whose hook denies a stop the record shows let through with entries after it.
+- [ ] The chain does not run for a turn that ends budget-exhausted or cancelled, a cancelled turn whose reply the provider had already delivered included.
+- [ ] A spawn-policy kill that arrives while the `stop` chain runs ends the run with `ExitReason::PolicyKill` naming the spawn hook, whether the chain let the stop through or denied it.
+- [ ] A replayed run denies a recorded denied stop again and follows its record to the end without asking the chain, with a hook that would let the stop through and with no hooks at all.
+- [ ] A replayed run ends on a recorded `stop` kill with `ExitReason::PolicyKill` naming the recorded hook.
+- [ ] A replayed run whose record ends before a stop was decided asks the chain, and `denials` counts the recorded denials.
 
 ### Config
 
