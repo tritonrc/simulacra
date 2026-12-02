@@ -214,7 +214,8 @@ repeated one.
 
 `stop` has a before phase only.
 
-- `Continue` lets the run end as it would with no hook. A changed context changes nothing.
+- `Continue` lets the run end as it would with no hook. A changed context reaches the hooks
+  after it and changes nothing else.
 - `Deny(reason)` keeps the agent going. The loop appends the reason to the conversation as a
   user message, exactly as the hook wrote it, and the run goes on: `run` takes its next turn,
   and `run_single_turn` returns `TurnResult::StopDenied` with the reply and the reason. The
@@ -230,16 +231,17 @@ repeated one.
 The chain does not run when the turn produced no reply to end on (budget exhausted before the
 call, or a cancelled turn, one whose reply the provider had already delivered included).
 
-A spawn-policy kill that arrives while the chain runs outranks the chain's answer, as it
-outranks every other way a turn ends.
+A spawn-policy kill that arrives while the chain runs outranks the chain's answer, whatever
+it was: the run ends as that kill, and the chain's verdict is neither journaled nor applied.
 
 On replay the record decides, as it does for a tool call's result: while recorded entries
 remain, the loop does not ask the chain. A recorded `stop` denial is denied again with the
 recorded hook name and reason, a recorded `stop` kill ends the run as that kill, and any other
-next entry means the stop was let through. So the recorded part of a run replays the same
-with different hooks or with none. A stop that was let through leaves no entry, so where the
-record ends on a reply the loop asks the chain, and `denials` counts the denials the record
-held.
+next entry means the stop was let through. A child that settled while the chain ran left its
+`SubAgentCompleted` entry before the verdict, and the loop reads past it. So the recorded part
+of a run replays the same with different hooks or with none. A stop that was let through
+leaves no entry, so where the record ends on a reply the loop asks the chain, and `denials`
+counts the denials the record held.
 
 ### Config
 
@@ -424,7 +426,7 @@ simulacra-types (leaf)
 - [x] `{ kill: "reason" }` returns `Verdict::Kill` with reason.
 - [x] Invalid return value returns `HookError::ExecutionError`.
 - [x] Each invocation uses a fresh runtime — no state between calls.
-- [x] Timeout exceeded → treated as `Deny` (fail closed).
+- [x] Timeout exceeded → treated as `Deny` (fail closed), except in a `stop` chain.
 - [x] Default timeout is 100ms.
 
 ### Integration
@@ -461,9 +463,10 @@ simulacra-types (leaf)
 - [ ] A `stop` hook that times out lets the stop go ahead, and a later hook in the chain still runs and may deny.
 - [ ] A hook on another operation that times out in the before phase still denies.
 - [ ] The chain does not run for a turn that ends budget-exhausted or cancelled, a cancelled turn whose reply the provider had already delivered included.
-- [ ] A spawn-policy kill that arrives while the `stop` chain runs ends the run with `ExitReason::PolicyKill` naming the spawn hook, whether the chain let the stop through or denied it.
+- [ ] A spawn-policy kill that arrives while the `stop` chain runs ends the run with `ExitReason::PolicyKill` naming the spawn hook, whether the chain let the stop through, denied it or killed, and no `stop` verdict is journaled.
 - [ ] A replayed run denies a recorded denied stop again and follows its record to the end without asking the chain, with a hook that would let the stop through and with no hooks at all.
 - [ ] A replayed run ends on a recorded `stop` kill with `ExitReason::PolicyKill` naming the recorded hook.
+- [ ] A replayed run finds a recorded `stop` denial or kill behind the `SubAgentCompleted` entry of a child that settled while the chain ran.
 - [ ] A replayed run whose record ends on a reply asks the chain about that stop, and one whose record ends on a denial asks it about the next with `denials` counting the recorded denial.
 
 ### Config
@@ -489,7 +492,7 @@ simulacra-types (leaf)
 - [x] `simulacra.hooks.denials` counter with `hook`, `operation` labels.
 - [x] `simulacra.hooks.timeouts` counter with `hook`, `operation` labels.
 - [x] `tracing::info!` on deny or kill with reason.
-- [x] `tracing::warn!` on timeout (treated as deny).
+- [x] `tracing::warn!` on timeout (treated as deny, or in a `stop` chain passed over).
 - [x] A denied tool call logs one ERROR event `hook denied tool call` with `gen_ai.tool.name`, `simulacra.hook.name` and `error`, and no `tool error` event.
 - [x] `tracing::debug!` on each hook invocation.
 - [ ] A denied stop logs one INFO event `hook denied stop` with `simulacra.agent.id`, `simulacra.hook.name` and `reason`.
