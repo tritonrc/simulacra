@@ -369,6 +369,7 @@ impl SimulacraConfig {
                 ("spawn", &hooks.spawn),
                 ("http_request", &hooks.http_request),
                 ("vfs_write", &hooks.vfs_write),
+                ("stop", &hooks.stop),
             ] {
                 for entry in entries {
                     if !is_valid_hook_runtime(&entry.runtime) {
@@ -681,6 +682,9 @@ pub struct HooksConfig {
     /// remove that traverses a `HookedVfsLayer`.
     #[serde(default)]
     pub vfs_write: Vec<HookEntry>,
+    /// Hooks for `Operation::Stop`: asked before a reply ends an agent's run.
+    #[serde(default)]
+    pub stop: Vec<HookEntry>,
 }
 
 /// A single hook entry referencing a runtime module.

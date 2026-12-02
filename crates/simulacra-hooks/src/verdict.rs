@@ -28,6 +28,9 @@ pub enum Operation {
     Spawn,
     HttpRequest,
     VfsWrite,
+    /// Asked before a reply with no tool call ends the agent's run. Before
+    /// phase only: a denial sends the agent back to work.
+    Stop,
 }
 
 impl fmt::Display for Operation {
@@ -38,6 +41,7 @@ impl fmt::Display for Operation {
             Operation::Spawn => write!(f, "spawn"),
             Operation::HttpRequest => write!(f, "http_request"),
             Operation::VfsWrite => write!(f, "vfs_write"),
+            Operation::Stop => write!(f, "stop"),
         }
     }
 }

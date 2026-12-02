@@ -962,6 +962,23 @@ where
                     self.view.messages.extend(tool_results.iter().cloned());
                     // Keep looping — let the agent see the results and continue
                 }
+                Ok(TurnResult::StopDenied {
+                    assistant_message,
+                    reason,
+                }) => {
+                    self.view
+                        .visible_output
+                        .push(assistant_message.content.clone());
+                    self.io.write_line(&assistant_message.content);
+                    self.view.messages.push(assistant_message);
+                    self.view.messages.push(Message {
+                        role: Role::User,
+                        content: reason,
+                        tool_calls: vec![],
+                        tool_call_id: None,
+                        provider_content: vec![],
+                    });
+                }
                 Ok(TurnResult::BudgetExhausted) => {
                     let msg = "Budget exhausted.";
                     self.view.visible_output.push(msg.to_string());
