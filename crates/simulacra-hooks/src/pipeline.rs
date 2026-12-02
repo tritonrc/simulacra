@@ -171,7 +171,7 @@ impl HookPipeline {
                         warn!(
                             hook = hook.name(),
                             timeout_ms = timeout_ms,
-                            "Timeout in a stop hook, letting the stop go ahead"
+                            "Timeout in a stop hook, going on to the next one"
                         );
                         continue;
                     }

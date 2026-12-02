@@ -23,19 +23,17 @@ impl AgentLoop {
     ) -> Result<Option<String>, RuntimeError> {
         // While recorded entries remain the record decides, as it does for a
         // tool call's result, so a run replays the same whatever its hooks.
-        let answer = if self.has_replay_entry() {
-            Ok(self.recorded_stop_refusal())
+        let refusal = if self.has_replay_entry() {
+            self.recorded_stop_refusal()
         } else {
-            self.stop_chain_refusal(reply)
+            self.stop_chain_refusal(reply)?
         };
-        // A kill that arrived while the hooks ran outranks their answer.
-        self.check_pending_spawn_hook_kill()?;
         let Some(StopRefusal {
             kill,
             hook,
             reason,
             recorded,
-        }) = answer?
+        }) = refusal
         else {
             self.stop_denials = 0;
             return Ok(None);
@@ -71,10 +69,10 @@ impl AgentLoop {
     }
 
     fn stop_chain_refusal(
-        &self,
+        &mut self,
         reply: &simulacra_types::ProviderResponse,
     ) -> Result<Option<StopRefusal>, RuntimeError> {
-        let Some(pipeline) = self.pipeline.as_ref() else {
+        let Some(pipeline) = self.pipeline.clone() else {
             return Ok(None);
         };
         let context = serde_json::json!({
@@ -84,7 +82,10 @@ impl AgentLoop {
             "denials": self.stop_denials,
         })
         .to_string();
-        let (kill, hook, reason) = match pipeline.run_before_attributed(Operation::Stop, &context) {
+        let answer = pipeline.run_before_attributed(Operation::Stop, &context);
+        // A kill that arrived while the hooks ran outranks their answer.
+        self.check_pending_spawn_hook_kill()?;
+        let (kill, hook, reason) = match answer {
             Ok((Verdict::Continue(_), ..)) => return Ok(None),
             Ok((Verdict::Deny(reason), _, Some(hook))) => (false, hook, reason),
             Ok((Verdict::Kill(reason), _, Some(hook)))
