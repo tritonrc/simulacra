@@ -236,9 +236,10 @@ outranks every other way a turn ends.
 On replay the record decides, as it does for a tool call's result: while recorded entries
 remain, the loop does not ask the chain. A recorded `stop` denial is denied again with the
 recorded hook name and reason, a recorded `stop` kill ends the run as that kill, and any other
-next entry means the stop was let through. So a run replays the same with different hooks or
-with none. Where the record ends before a stop was decided, the loop asks the chain, and
-`denials` counts the denials the record held.
+next entry means the stop was let through. So the recorded part of a run replays the same
+with different hooks or with none. A stop that was let through leaves no entry, so where the
+record ends on a reply the loop asks the chain, and `denials` counts the denials the record
+held.
 
 ### Config
 
@@ -463,7 +464,7 @@ simulacra-types (leaf)
 - [ ] A spawn-policy kill that arrives while the `stop` chain runs ends the run with `ExitReason::PolicyKill` naming the spawn hook, whether the chain let the stop through or denied it.
 - [ ] A replayed run denies a recorded denied stop again and follows its record to the end without asking the chain, with a hook that would let the stop through and with no hooks at all.
 - [ ] A replayed run ends on a recorded `stop` kill with `ExitReason::PolicyKill` naming the recorded hook.
-- [ ] A replayed run whose record ends before a stop was decided asks the chain, and `denials` counts the recorded denials.
+- [ ] A replayed run whose record ends on a reply asks the chain about that stop, and one whose record ends on a denial asks it about the next with `denials` counting the recorded denial.
 
 ### Config
 
