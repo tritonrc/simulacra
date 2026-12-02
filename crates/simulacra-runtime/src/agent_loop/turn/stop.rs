@@ -9,6 +9,9 @@ struct StopRefusal {
     kill: bool,
     hook: String,
     reason: String,
+    /// The recorded entries up to and including the verdict; none when the
+    /// chain gave it.
+    recorded: usize,
 }
 
 impl AgentLoop {
@@ -20,13 +23,20 @@ impl AgentLoop {
     ) -> Result<Option<String>, RuntimeError> {
         // While recorded entries remain the record decides, as it does for a
         // tool call's result, so a run replays the same whatever its hooks.
-        let replaying = self.has_replay_entry();
-        let refusal = if replaying {
-            self.recorded_stop_refusal()
+        let answer = if self.has_replay_entry() {
+            Ok(self.recorded_stop_refusal())
         } else {
-            self.stop_chain_refusal(reply)?
+            self.stop_chain_refusal(reply)
         };
-        let Some(StopRefusal { kill, hook, reason }) = refusal else {
+        // A kill that arrived while the hooks ran outranks their answer.
+        self.check_pending_spawn_hook_kill()?;
+        let Some(StopRefusal {
+            kill,
+            hook,
+            reason,
+            recorded,
+        }) = answer?
+        else {
             self.stop_denials = 0;
             return Ok(None);
         };
@@ -44,7 +54,7 @@ impl AgentLoop {
                 reason: reason.clone(),
             }
         })?;
-        if replaying {
+        for _ in 0..recorded {
             self.take_replay_entry()?;
         }
         if kill {
@@ -86,12 +96,23 @@ impl AgentLoop {
             }
             Err(e) => return Err(RuntimeError::HookError(e.to_string())),
         };
-        Ok(Some(StopRefusal { kill, hook, reason }))
+        Ok(Some(StopRefusal {
+            kill,
+            hook,
+            reason,
+            recorded: 0,
+        }))
     }
 
-    /// The record's next entry, when it is a `stop` chain's denial or kill.
+    /// The record's verdict on this stop, when it holds one. A child that
+    /// settled while the chain ran left its entry before the verdict.
     fn recorded_stop_refusal(&self) -> Option<StopRefusal> {
-        let (kill, hook, operation, reason) = match self.replay.as_ref()?.peek()? {
+        let replay = self.replay.as_ref()?;
+        let ahead = replay.entries().get(replay.position()..)?;
+        let at = ahead
+            .iter()
+            .position(|entry| !matches!(entry.entry, JournalEntryKind::SubAgentCompleted { .. }))?;
+        let (kill, hook, operation, reason) = match &ahead[at].entry {
             JournalEntryKind::HookDenial {
                 hook_name,
                 operation,
@@ -108,6 +129,7 @@ impl AgentLoop {
             kill,
             hook: hook.clone(),
             reason: reason.clone(),
+            recorded: at + 1,
         })
     }
 }

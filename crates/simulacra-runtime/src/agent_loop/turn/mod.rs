@@ -316,10 +316,7 @@ impl AgentLoop {
 
         if response.message.tool_calls.is_empty() {
             self.check_pending_spawn_hook_kill()?;
-            let denied = self.ask_stop_hooks(&response)?;
-            // A kill that arrived while the hooks ran outranks their answer.
-            self.check_pending_spawn_hook_kill()?;
-            let result = match denied {
+            let result = match self.ask_stop_hooks(&response)? {
                 Some(reason) => {
                     messages.push(Message {
                         role: Role::User,
