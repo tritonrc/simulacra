@@ -1,6 +1,6 @@
 # S066 — A Rust Hook May Await on a Tool Call
 
-**Status:** Draft
+**Status:** Active
 **Crates involved:** `simulacra-hooks`, `simulacra-tool`
 
 ## Dependencies

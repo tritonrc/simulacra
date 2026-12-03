@@ -296,7 +296,10 @@ impl ToolRegistry {
                 && !tool_owns_hooks
             {
                 let before_ctx = tool.tool.hook_input_payload(name, &arguments).to_string();
-                match pipeline.run_before_attributed(Operation::ToolCall, &before_ctx) {
+                match pipeline
+                    .run_before_async_attributed(Operation::ToolCall, &before_ctx)
+                    .await
+                {
                     Ok((verdict, modified_ctx, hook)) => match verdict {
                         simulacra_hooks::Verdict::Continue(_) if modified_ctx == before_ctx => {
                             arguments
@@ -319,7 +322,7 @@ impl ToolRegistry {
                             return Err(err);
                         }
                         simulacra_hooks::Verdict::Kill(_) => {
-                            unreachable!("Kill is returned as Err from run_before")
+                            unreachable!("Kill is returned as Err from the before chain")
                         }
                     },
                     Err(e) => {
@@ -346,7 +349,10 @@ impl ToolRegistry {
                     }),
                 }
                 .to_string();
-                result = match pipeline.run_after(Operation::ToolCall, &after_ctx) {
+                result = match pipeline
+                    .run_after_async(Operation::ToolCall, &after_ctx)
+                    .await
+                {
                     Ok((_verdict, modified_ctx)) if modified_ctx == after_ctx => result,
                     Ok((_verdict, modified_ctx)) => {
                         match (serde_json::from_str::<Value>(&modified_ctx), result) {

@@ -1,3 +1,6 @@
+use std::future::Future;
+use std::pin::Pin;
+
 pub mod error;
 pub mod js;
 pub mod pipeline;
@@ -19,4 +22,17 @@ pub trait HookModule: Send + Sync {
         operation: Operation,
         context: &str,
     ) -> Result<Verdict, HookError>;
+
+    /// Invoke the hook where the caller can wait for it: the `tool_call`
+    /// chains a `ToolRegistry` runs. A hook that has to read or write
+    /// something before it can answer overrides this; it still answers
+    /// through [`Self::invoke`] everywhere else.
+    fn invoke_async<'a>(
+        &'a self,
+        phase: Phase,
+        operation: Operation,
+        context: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Verdict, HookError>> + Send + 'a>> {
+        Box::pin(std::future::ready(self.invoke(phase, operation, context)))
+    }
 }

@@ -105,95 +105,46 @@ impl HookPipeline {
         operation: Operation,
         context: &str,
     ) -> Result<(Verdict, String, Option<String>), HookError> {
-        let meters = HookMeters::get();
-        let chain = match self.chains.get(&operation) {
-            Some(c) => c,
-            None => {
-                return Ok((Verdict::continue_unchanged(), context.to_string(), None));
-            }
-        };
-
         let mut current_context = context.to_string();
-
-        for hook in &chain.hooks {
-            meters.invocations.add(
-                1,
-                &[
-                    KeyValue::new("hook", hook.name().to_string()),
-                    KeyValue::new("phase", "before"),
-                    KeyValue::new("operation", operation.to_string()),
-                ],
+        for hook in self.hooks(operation) {
+            count(
+                &HookMeters::get().invocations,
+                hook.name(),
+                Phase::Before,
+                operation,
             );
-
-            match hook.invoke(Phase::Before, operation, &current_context) {
-                Ok(Verdict::Continue(None)) => {
-                    // No modification, keep going
-                }
-                Ok(Verdict::Continue(Some(modified))) => {
-                    current_context = modified;
-                }
-                Ok(Verdict::Deny(reason)) => {
-                    meters.denials.add(
-                        1,
-                        &[
-                            KeyValue::new("hook", hook.name().to_string()),
-                            KeyValue::new("phase", "before"),
-                            KeyValue::new("operation", operation.to_string()),
-                        ],
-                    );
-                    return Ok((
-                        Verdict::Deny(reason),
-                        current_context,
-                        Some(hook.name().to_string()),
-                    ));
-                }
-                Ok(Verdict::Kill(reason)) => {
-                    return Err(HookError::Killed {
-                        hook: hook.name().to_string(),
-                        reason,
-                    });
-                }
-                Err(HookError::Timeout {
-                    hook: reported_hook,
-                    timeout_ms,
-                }) => {
-                    meters.timeouts.add(
-                        1,
-                        &[
-                            KeyValue::new("hook", reported_hook),
-                            KeyValue::new("phase", "before"),
-                            KeyValue::new("operation", operation.to_string()),
-                        ],
-                    );
-                    // Denying a stop buys more model calls, so a stop hook
-                    // that cannot answer does not hold the agent.
-                    if operation == Operation::Stop {
-                        warn!(
-                            hook = hook.name(),
-                            timeout_ms = timeout_ms,
-                            "Timeout in a stop hook, going on to the next one"
-                        );
-                        continue;
-                    }
-                    meters.denials.add(
-                        1,
-                        &[
-                            KeyValue::new("hook", hook.name().to_string()),
-                            KeyValue::new("phase", "before"),
-                            KeyValue::new("operation", operation.to_string()),
-                        ],
-                    );
-                    let reason = format!("hook timeout after {timeout_ms}ms (fail closed)");
-                    return Ok((
-                        Verdict::Deny(reason),
-                        current_context,
-                        Some(hook.name().to_string()),
-                    ));
-                }
-                Err(e) => return Err(e),
+            let answer = hook.invoke(Phase::Before, operation, &current_context);
+            if let Some(deny) = before_step(hook.as_ref(), operation, answer, &mut current_context)?
+            {
+                return Ok((deny, current_context, Some(hook.name().to_string())));
             }
         }
+        Ok((Verdict::continue_unchanged(), current_context, None))
+    }
 
+    /// [`Self::run_before_attributed`], awaiting each hook's
+    /// [`HookModule::invoke_async`].
+    pub async fn run_before_async_attributed(
+        &self,
+        operation: Operation,
+        context: &str,
+    ) -> Result<(Verdict, String, Option<String>), HookError> {
+        let mut current_context = context.to_string();
+        for hook in self.hooks(operation) {
+            count(
+                &HookMeters::get().invocations,
+                hook.name(),
+                Phase::Before,
+                operation,
+            );
+            let answer = hook
+                .invoke_async(Phase::Before, operation, &current_context)
+                .await;
+            if let Some(deny) = before_step(hook.as_ref(), operation, answer, &mut current_context)?
+            {
+                return Ok((deny, current_context, Some(hook.name().to_string())));
+            }
+        }
         Ok((Verdict::continue_unchanged(), current_context, None))
     }
 
@@ -206,75 +157,152 @@ impl HookPipeline {
         operation: Operation,
         context: &str,
     ) -> Result<(Verdict, String), HookError> {
-        let meters = HookMeters::get();
-        let chain = match self.chains.get(&operation) {
-            Some(c) => c,
-            None => return Ok((Verdict::continue_unchanged(), context.to_string())),
-        };
-
         let mut current_context = context.to_string();
-
-        for hook in chain.hooks.iter().rev() {
-            meters.invocations.add(
-                1,
-                &[
-                    KeyValue::new("hook", hook.name().to_string()),
-                    KeyValue::new("phase", "after"),
-                    KeyValue::new("operation", operation.to_string()),
-                ],
+        for hook in self.hooks(operation).iter().rev() {
+            count(
+                &HookMeters::get().invocations,
+                hook.name(),
+                Phase::After,
+                operation,
             );
-
-            match hook.invoke(Phase::After, operation, &current_context) {
-                Ok(Verdict::Continue(None)) => {
-                    // No modification, keep going
-                }
-                Ok(Verdict::Continue(Some(modified))) => {
-                    current_context = modified;
-                }
-                Ok(Verdict::Deny(reason)) => {
-                    meters.denials.add(
-                        1,
-                        &[
-                            KeyValue::new("hook", hook.name().to_string()),
-                            KeyValue::new("phase", "after"),
-                            KeyValue::new("operation", operation.to_string()),
-                        ],
-                    );
-                    warn!(
-                        hook = hook.name(),
-                        reason = reason,
-                        "Deny verdict in after-phase is not enforced, treating as Continue"
-                    );
-                    // Deny in after-phase is downgraded to Continue
-                }
-                Ok(Verdict::Kill(reason)) => {
-                    return Err(HookError::Killed {
-                        hook: hook.name().to_string(),
-                        reason,
-                    });
-                }
-                Err(HookError::Timeout { hook, timeout_ms }) => {
-                    meters.timeouts.add(
-                        1,
-                        &[
-                            KeyValue::new("hook", hook.clone()),
-                            KeyValue::new("phase", "after"),
-                            KeyValue::new("operation", operation.to_string()),
-                        ],
-                    );
-                    // After-phase timeout: log warning but treat as Continue (fail open)
-                    // since the operation already executed.
-                    warn!(
-                        hook = hook,
-                        timeout_ms = timeout_ms,
-                        "Timeout in after-phase, treating as Continue"
-                    );
-                }
-                Err(e) => return Err(e),
-            }
+            let answer = hook.invoke(Phase::After, operation, &current_context);
+            after_step(hook.as_ref(), operation, answer, &mut current_context)?;
         }
-
         Ok((Verdict::continue_unchanged(), current_context))
+    }
+
+    /// [`Self::run_after`], awaiting each hook's [`HookModule::invoke_async`].
+    pub async fn run_after_async(
+        &self,
+        operation: Operation,
+        context: &str,
+    ) -> Result<(Verdict, String), HookError> {
+        let mut current_context = context.to_string();
+        for hook in self.hooks(operation).iter().rev() {
+            count(
+                &HookMeters::get().invocations,
+                hook.name(),
+                Phase::After,
+                operation,
+            );
+            let answer = hook
+                .invoke_async(Phase::After, operation, &current_context)
+                .await;
+            after_step(hook.as_ref(), operation, answer, &mut current_context)?;
+        }
+        Ok((Verdict::continue_unchanged(), current_context))
+    }
+
+    fn hooks(&self, operation: Operation) -> &[Arc<dyn HookModule>] {
+        self.chains
+            .get(&operation)
+            .map(|chain| chain.hooks.as_slice())
+            .unwrap_or_default()
+    }
+}
+
+fn count(counter: &Counter<u64>, hook: &str, phase: Phase, operation: Operation) {
+    let phase = match phase {
+        Phase::Before => "before",
+        Phase::After => "after",
+    };
+    counter.add(
+        1,
+        &[
+            KeyValue::new("hook", hook.to_string()),
+            KeyValue::new("phase", phase),
+            KeyValue::new("operation", operation.to_string()),
+        ],
+    );
+}
+
+/// What one before-hook's answer does to the chain: `Some(deny)` ends it,
+/// `None` goes on to the next hook with `context` as that hook left it.
+fn before_step(
+    hook: &dyn HookModule,
+    operation: Operation,
+    answer: Result<Verdict, HookError>,
+    context: &mut String,
+) -> Result<Option<Verdict>, HookError> {
+    let meters = HookMeters::get();
+    match answer {
+        Ok(Verdict::Continue(None)) => Ok(None),
+        Ok(Verdict::Continue(Some(modified))) => {
+            *context = modified;
+            Ok(None)
+        }
+        Ok(Verdict::Deny(reason)) => {
+            count(&meters.denials, hook.name(), Phase::Before, operation);
+            Ok(Some(Verdict::Deny(reason)))
+        }
+        Ok(Verdict::Kill(reason)) => Err(HookError::Killed {
+            hook: hook.name().to_string(),
+            reason,
+        }),
+        Err(HookError::Timeout {
+            hook: reported_hook,
+            timeout_ms,
+        }) => {
+            count(&meters.timeouts, &reported_hook, Phase::Before, operation);
+            // Denying a stop buys more model calls, so a stop hook
+            // that cannot answer does not hold the agent.
+            if operation == Operation::Stop {
+                warn!(
+                    hook = hook.name(),
+                    timeout_ms = timeout_ms,
+                    "Timeout in a stop hook, going on to the next one"
+                );
+                return Ok(None);
+            }
+            count(&meters.denials, hook.name(), Phase::Before, operation);
+            Ok(Some(Verdict::Deny(format!(
+                "hook timeout after {timeout_ms}ms (fail closed)"
+            ))))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// What one after-hook's answer does to the chain. Only a kill (or a hook
+/// error other than a timeout) ends it; the operation has already run.
+fn after_step(
+    hook: &dyn HookModule,
+    operation: Operation,
+    answer: Result<Verdict, HookError>,
+    context: &mut String,
+) -> Result<(), HookError> {
+    let meters = HookMeters::get();
+    match answer {
+        Ok(Verdict::Continue(None)) => Ok(()),
+        Ok(Verdict::Continue(Some(modified))) => {
+            *context = modified;
+            Ok(())
+        }
+        Ok(Verdict::Deny(reason)) => {
+            count(&meters.denials, hook.name(), Phase::After, operation);
+            warn!(
+                hook = hook.name(),
+                reason = reason,
+                "Deny verdict in after-phase is not enforced, treating as Continue"
+            );
+            Ok(())
+        }
+        Ok(Verdict::Kill(reason)) => Err(HookError::Killed {
+            hook: hook.name().to_string(),
+            reason,
+        }),
+        Err(HookError::Timeout { hook, timeout_ms }) => {
+            count(&meters.timeouts, &hook, Phase::After, operation);
+            // After-phase timeout: log warning but treat as Continue (fail open)
+            // since the operation already executed.
+            warn!(
+                hook = hook,
+                timeout_ms = timeout_ms,
+                "Timeout in after-phase, treating as Continue"
+            );
+            Ok(())
+        }
+        Err(e) => Err(e),
     }
 }
 

@@ -68,9 +68,12 @@ impl PushMetricExporter for CounterCapture {
     }
 }
 
+/// The gate a hook waits on, and what it answers once released.
+type GatedAnswer = (oneshot::Receiver<()>, Result<Verdict, HookError>);
+
 struct GatedHook {
     name: &'static str,
-    answer: Mutex<Option<(oneshot::Receiver<()>, Result<Verdict, HookError>)>>,
+    answer: Mutex<Option<GatedAnswer>>,
 }
 
 impl HookModule for GatedHook {
