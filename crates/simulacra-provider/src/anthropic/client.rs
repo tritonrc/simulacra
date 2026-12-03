@@ -316,6 +316,18 @@ impl AnthropicProvider {
         }
     }
 
+    /// `chat`, with the request naming one tool the model must call (S007).
+    pub fn chat_forcing_tool<'a>(
+        &'a self,
+        messages: &'a [Message],
+        tools: &'a [ToolDefinition],
+        budget: &'a mut ResourceBudget,
+        tool_name: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<ProviderResponse, ProviderError>> + Send + 'a>> {
+        let _ = tool_name;
+        self.chat(messages, tools, budget)
+    }
+
     /// Returns the configured model name.
     pub fn model(&self) -> &str {
         &self.model

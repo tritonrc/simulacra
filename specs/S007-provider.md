@@ -13,6 +13,7 @@
 6. Provider errors are typed: `RateLimit`, `AuthError`, `BadRequest`, `ServerError`, `Transport`, `BudgetExhausted`.
 7. Provider-native response blocks that are required for continuation (for example Anthropic `thinking` and `redacted_thinking` blocks) are preserved on `Message.provider_content`.
 8. Anthropic signed thinking blocks keep their `signature`; redacted thinking blocks keep their encrypted `data`. Continued tool-use requests send those provider-native blocks back before the assistant tool-use block.
+9. `AnthropicProvider::chat_forcing_tool(messages, tools, budget, tool_name)` is `chat` with one difference: the request carries `tool_choice: {"type": "tool", "name": tool_name}`, so the model must answer with a call of that tool. Everything else is `chat`'s: the budget check before the call, the output cap, prompt caching, the headers, the error mapping, the usage it returns, and the span and metrics. `chat` and `chat_stream` never send `tool_choice`. The provider does not check that `tool_name` is one of `tools`, and does not work around a model that rejects a forced tool: the API's 400 comes back as `BadRequest`. It is a method of `AnthropicProvider`, not of the `Provider` trait.
 
 ## Assertions
 
@@ -33,6 +34,17 @@
 - [x] Anthropic tool-use continuation requests reserialize provider-native thinking blocks. **Tested in `build_request_parts_preserves_anthropic_thinking_blocks_on_assistant_tool_use` and `streaming_thinking_blocks_round_trip_on_final_response`.**
 - [x] Runtime history, journaling, and replay resume preserve provider-native content across a tool-use round trip. **Tested in `provider_native_content_survives_tool_round_trip` and `replay_resume_preserves_provider_native_content_for_live_continuation`.**
 - [x] Missing Anthropic thinking signatures are surfaced as a warning before request serialization. **Tested in `build_request_parts_warns_for_unsigned_anthropic_thinking_blocks`.**
+
+### Forced tool (Anthropic)
+
+- [ ] A `chat_forcing_tool` request body carries `tool_choice` equal to `{"type": "tool", "name": <tool_name>}`, and with that key removed it equals the body `chat` sends for the same messages, tools and budget.
+- [ ] The same holds with prompt caching on: the forced request carries the `cache_control` that `chat`'s does.
+- [ ] `chat` and `chat_stream` request bodies carry no `tool_choice` key.
+- [ ] A `chat_forcing_tool` reply holding a `tool_use` block comes back as a `ProviderResponse` with that tool call, finish reason `ToolUse` and the reply's token usage.
+- [ ] `chat_forcing_tool` with an exhausted budget returns `BudgetExhausted` and sends no request.
+- [ ] `chat_forcing_tool` sends `max_tokens` as `chat` does: the provider's cap, lowered to what remains of a non-zero budget.
+- [ ] A 400 answering a `chat_forcing_tool` request comes back as `BadRequest`, which is not retryable.
+- [ ] A `chat_forcing_tool` call produces the `chat {model}` span with the token attributes `chat` records.
 
 ## Observability (see S010 for conventions)
 
