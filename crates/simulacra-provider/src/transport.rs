@@ -102,3 +102,29 @@ pub(crate) fn transport_error(stage: TransportStage, err: &reqwest::Error) -> Pr
     );
     ProviderError::Transport(detail)
 }
+
+const MAX_UPSTREAM_TEXT_CHARS: usize = 512;
+
+/// An upstream error body can echo what it was sent, so every secret is
+/// masked and the text is bounded before it travels on or is logged.
+pub(crate) fn scrub_upstream_text(text: &str, secrets: &[&str]) -> String {
+    let mut scrubbed = text.to_owned();
+    // Longest first, so a secret containing another is masked whole.
+    let mut secrets: Vec<&str> = secrets
+        .iter()
+        .copied()
+        .filter(|secret| !secret.is_empty())
+        .collect();
+    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+    for secret in secrets {
+        scrubbed = scrubbed.replace(secret, "<redacted>");
+    }
+    if scrubbed.chars().count() <= MAX_UPSTREAM_TEXT_CHARS {
+        return scrubbed;
+    }
+    let cut = scrubbed
+        .char_indices()
+        .nth(MAX_UPSTREAM_TEXT_CHARS - 3)
+        .map_or(scrubbed.len(), |(index, _)| index);
+    format!("{}...", &scrubbed[..cut])
+}

@@ -309,6 +309,9 @@ impl AnthropicProvider {
         model: impl Into<String>,
         http: Box<dyn HttpClient>,
     ) -> Self {
+        // Every test provider records into the one process-wide test recorder,
+        // whichever test module reaches the meters first.
+        let _ = tests::test_meter_provider();
         Self {
             api_key: api_key.into(),
             model: model.into(),
@@ -362,11 +365,12 @@ impl AnthropicProvider {
 fn parse_sse_to_provider_response(
     body: &[u8],
     model: &str,
+    api_key: &str,
 ) -> Result<ProviderResponse, ProviderError> {
     let text = std::str::from_utf8(body)
         .map_err(|e| ProviderError::Other(format!("SSE body is not valid UTF-8: {e}")))?;
 
-    let mut accumulator = AnthropicSseAccumulator::new(model, None);
+    let mut accumulator = AnthropicSseAccumulator::new(model, api_key, None);
     for line in text.lines() {
         accumulator.process_line(line.trim())?;
     }
@@ -389,11 +393,13 @@ struct AnthropicSseAccumulator<'a> {
     tool_block_indices: std::collections::BTreeSet<u64>,
     thinking_indices: std::collections::BTreeSet<u64>,
     tool_calls: Vec<simulacra_types::ToolCallMessage>,
+    api_key: String,
 }
 
 impl<'a> AnthropicSseAccumulator<'a> {
-    fn new(model: &str, provider_sink: Option<&'a dyn ProviderStreamSink>) -> Self {
+    fn new(model: &str, api_key: &str, provider_sink: Option<&'a dyn ProviderStreamSink>) -> Self {
         Self {
+            api_key: api_key.to_owned(),
             model: model.to_owned(),
             provider_sink,
             response_id: None,
@@ -427,7 +433,12 @@ impl<'a> AnthropicSseAccumulator<'a> {
             Some("content_block_stop") => self.process_content_block_stop(&event)?,
             Some("message_delta") => self.process_message_delta(&event),
             Some("message_stop") => {}
-            Some("error") => return Err(stream_error::from_event(&event)),
+            Some("error") => {
+                return Err(stream_error::from_event(&stream_error::masked(
+                    &event,
+                    &self.api_key,
+                )));
+            }
             _ => {}
         }
         Ok(())
@@ -725,9 +736,9 @@ struct AnthropicStreamEmitter<'a> {
 }
 
 impl<'a> AnthropicStreamEmitter<'a> {
-    fn new(model: &str, provider_sink: &'a dyn ProviderStreamSink) -> Self {
+    fn new(model: &str, api_key: &str, provider_sink: &'a dyn ProviderStreamSink) -> Self {
         Self {
-            accumulator: AnthropicSseAccumulator::new(model, Some(provider_sink)),
+            accumulator: AnthropicSseAccumulator::new(model, api_key, Some(provider_sink)),
             active: false,
             pending: Vec::new(),
         }
@@ -842,6 +853,7 @@ impl AnthropicProvider {
 
         let http = &*self.http;
         let model = self.model.clone();
+        let api_key = self.api_key.clone();
 
         // S010: Create the OTel GenAI span with pre-call attributes.
         // Response attributes (token counts, response ID, finish reasons) are
@@ -874,6 +886,8 @@ impl AnthropicProvider {
                     serde_json::from_slice::<api_types::ApiErrorResponse>(&http_resp.body)
                         .map(|e| e.error.message)
                         .unwrap_or_else(|_| String::from_utf8_lossy(&http_resp.body).into_owned());
+                let error_message =
+                    crate::transport::scrub_upstream_text(&error_message, &[&api_key]);
 
                 // Special handling for 429: extract retry-after header.
                 if http_resp.status == 429 {
@@ -918,7 +932,7 @@ impl AnthropicProvider {
                 .unwrap_or(false);
 
             let provider_resp = if is_sse {
-                parse_sse_to_provider_response(&http_resp.body, &model)?
+                parse_sse_to_provider_response(&http_resp.body, &model, &api_key)?
             } else {
                 let api_resp: api_types::ApiResponse = serde_json::from_slice(&http_resp.body)
                     .map_err(|e| {
@@ -1058,6 +1072,7 @@ impl StreamingProvider for AnthropicProvider {
 
         let http = &*self.http;
         let model = self.model.clone();
+        let api_key = self.api_key.clone();
         let otel_name = format!("chat {model}");
         let span = tracing::info_span!(
             "chat",
@@ -1076,7 +1091,7 @@ impl StreamingProvider for AnthropicProvider {
 
         let fut = async move {
             let call_start = std::time::Instant::now();
-            let mut emitter = AnthropicStreamEmitter::new(&model, stream_sink);
+            let mut emitter = AnthropicStreamEmitter::new(&model, &api_key, stream_sink);
             let http_resp = http
                 .post_stream(&endpoint.url, &headers, &body, &mut emitter)
                 .await?;
@@ -1086,6 +1101,8 @@ impl StreamingProvider for AnthropicProvider {
                     serde_json::from_slice::<api_types::ApiErrorResponse>(&http_resp.body)
                         .map(|e| e.error.message)
                         .unwrap_or_else(|_| String::from_utf8_lossy(&http_resp.body).into_owned());
+                let error_message =
+                    crate::transport::scrub_upstream_text(&error_message, &[&api_key]);
 
                 if http_resp.status == 429 {
                     let retry_after_ms = http_resp
@@ -1243,7 +1260,7 @@ mod tests {
     }
 
     #[derive(Clone, Default)]
-    struct TestMeterProvider {
+    pub(super) struct TestMeterProvider {
         observations: Arc<Mutex<Vec<RecordedMetric>>>,
     }
 
@@ -1320,7 +1337,7 @@ mod tests {
         }
     }
 
-    fn test_meter_provider() -> &'static TestMeterProvider {
+    pub(super) fn test_meter_provider() -> &'static TestMeterProvider {
         static PROVIDER: OnceLock<TestMeterProvider> = OnceLock::new();
         PROVIDER.get_or_init(|| {
             let provider = TestMeterProvider::default();

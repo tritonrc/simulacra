@@ -34,6 +34,21 @@ pub(super) fn from_event(event: &serde_json::Value) -> ProviderError {
     }
 }
 
+/// The event with its error `type` and `message` masked of the API key and
+/// bounded, ready for `from_event`.
+pub(super) fn masked(event: &serde_json::Value, api_key: &str) -> serde_json::Value {
+    let mut event = event.clone();
+    if let Some(error) = event.get_mut("error").and_then(|e| e.as_object_mut()) {
+        for name in ["type", "message"] {
+            if let Some(text) = error.get(name).and_then(|v| v.as_str()) {
+                let text = crate::transport::scrub_upstream_text(text, &[api_key]);
+                error.insert(name.to_owned(), serde_json::Value::String(text));
+            }
+        }
+    }
+    event
+}
+
 pub(super) use crate::transport::read_error;
 
 #[cfg(test)]

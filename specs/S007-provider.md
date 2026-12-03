@@ -43,7 +43,7 @@
 - [x] The same holds with prompt caching on: the forced request carries the `cache_control` that `chat`'s does.
 - [x] `chat` and `chat_stream` request bodies carry no `tool_choice` key.
 - [x] A `chat_forcing_tool` reply that ended with `tool_use` and holds a `tool_use` block comes back as a `ProviderResponse` with that tool call, finish reason `ToolUse` and the reply's token usage, as `chat` maps it.
-- [ ] A `chat_forcing_tool` request carries the headers `chat` sends for the same provider.
+- [x] A `chat_forcing_tool` request carries the headers `chat` sends for the same provider.
 - [x] `chat_forcing_tool` with an exhausted budget returns `BudgetExhausted` and sends no request.
 - [x] `chat_forcing_tool` sends `max_tokens` as `chat` does: the provider's cap, lowered to what remains of a non-zero budget.
 - [x] A 400 answering a `chat_forcing_tool` request comes back as `BadRequest`, which is not retryable.
@@ -59,19 +59,19 @@
 - [x] A base URL that is not a URL fails `chat`, `chat_stream` and `chat_forcing_tool` with `ProviderError::Other` and no request is sent
 - [x] A base URL carrying a user name or a password fails the call with `ProviderError::Other`, no request is sent, and the error's text contains neither
 
-- [ ] A base URL's query is kept after the joined path (`https://gateway.example/anthropic?api-version=1` posts to `https://gateway.example/anthropic/v1/messages?api-version=1`), and a base URL ending in `/v1` posts to `.../v1/v1/messages`
-- [ ] `chat_stream` sends through the HTTP client's streaming call and `chat` and `chat_forcing_tool` through its buffered call, each to the configured endpoint
-- [ ] For `http://[::1]:8080` the request goes to `http://[::1]:8080/v1/messages` and the span's `server.address` is `::1` and `server.port` 8080
-- [ ] A base URL whose scheme is not `http` or `https` (`ftp://gateway.example`, `ws://gateway.example:8080`, `file:///tmp/x`) fails `chat`, `chat_stream` and `chat_forcing_tool` with `ProviderError::Other` and no request is sent
-- [ ] With an exhausted budget and a base URL that is not a URL, each of the three returns `BudgetExhausted` and no request is sent
+- [x] A base URL's query is kept after the joined path (`https://gateway.example/anthropic?api-version=1` posts to `https://gateway.example/anthropic/v1/messages?api-version=1`), and a base URL ending in `/v1` posts to `.../v1/v1/messages`
+- [x] `chat_stream` sends through the HTTP client's streaming call and `chat` and `chat_forcing_tool` through its buffered call, each to the configured endpoint
+- [x] For `http://[::1]:8080` the request goes to `http://[::1]:8080/v1/messages` and the span's `server.address` is `::1` and `server.port` 8080
+- [x] A base URL whose scheme is not `http` or `https` (`ftp://gateway.example`, `ws://gateway.example:8080`, `file:///tmp/x`) fails `chat`, `chat_stream` and `chat_forcing_tool` with `ProviderError::Other` and no request is sent
+- [x] With an exhausted budget and a base URL that is not a URL, each of the three returns `BudgetExhausted` and no request is sent
 
 ### Upstream error text (Anthropic)
 
-- [ ] A non-200 reply whose error message contains the API key comes back, on `chat`, `chat_stream` and `chat_forcing_tool`, as an error whose `Display` and `Debug` text contain `<redacted>` and not the key, for a 400, a 401, a 500 and a 529
-- [ ] The same holds when the body is not the API's error shape and the raw body is used
-- [ ] An upstream message longer than 512 characters is cut to 512 characters ending in `...`; one of 512 or fewer is returned whole
-- [ ] The provider's log line for a non-200 reply, a 429 included, carries the masked text and not the key
-- [ ] A streamed `error` event whose message contains the API key comes back masked, from `chat_stream` and from a `chat` whose reply is an event stream
+- [x] A non-200 reply whose error message contains the API key comes back, on `chat`, `chat_stream` and `chat_forcing_tool`, as an error whose `Display` and `Debug` text contain `<redacted>` and not the key, for a 400, a 401, a 500 and a 529
+- [x] The same holds when the body is not the API's error shape and the raw body is used
+- [x] An upstream message longer than 512 characters is cut to 512 characters ending in `...`; one of 512 or fewer is returned whole
+- [x] The provider's log line for a non-200 reply, a 429 included, carries the masked text and not the key
+- [x] A streamed `error` event whose message contains the API key comes back masked, from `chat_stream` and from a `chat` whose reply is an event stream
 
 ## Observability (see S010 for conventions)
 
