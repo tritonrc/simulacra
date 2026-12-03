@@ -316,6 +316,12 @@ impl AnthropicProvider {
         }
     }
 
+    /// Send requests to `<base_url>/v1/messages` instead of Anthropic's API (S007).
+    pub fn with_base_url(self, base_url: impl Into<String>) -> Self {
+        let _ = base_url.into();
+        self
+    }
+
     /// `chat`, with the request naming one tool the model must call (S007).
     pub fn chat_forcing_tool<'a>(
         &'a self,

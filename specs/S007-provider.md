@@ -14,6 +14,7 @@
 7. Provider-native response blocks that are required for continuation (for example Anthropic `thinking` and `redacted_thinking` blocks) are preserved on `Message.provider_content`.
 8. Anthropic signed thinking blocks keep their `signature`; redacted thinking blocks keep their encrypted `data`. Continued tool-use requests send those provider-native blocks back before the assistant tool-use block.
 9. `AnthropicProvider::chat_forcing_tool(messages, tools, budget, tool_name)` is `chat` with one difference: the request carries `tool_choice: {"type": "tool", "name": tool_name}`, so the model must answer with a call of that tool. Everything else is `chat`'s: the budget check before the call, the output cap, prompt caching, the headers, the error mapping, the usage it returns, and the span and metrics. `chat` and `chat_stream` never send `tool_choice`. The provider does not check that `tool_name` is one of `tools`, and does not work around a model that rejects a forced tool: the API's 400 comes back as `BadRequest`. It is a method of `AnthropicProvider`, not of the `Provider` trait.
+10. `AnthropicProvider::with_base_url(base_url)` sends `chat`, `chat_stream` and `chat_forcing_tool` to `<base_url>/v1/messages` instead of `https://api.anthropic.com/v1/messages`. The base URL's own path is kept, and a trailing `/` is not doubled. The headers and the body are unchanged. The `chat` span's `server.address` and `server.port` are the host and port of the endpoint the request goes to, the scheme's default port when the URL names none. A base URL that is not a URL, or that carries a user name or password, fails every call with `ProviderError::Other` before any request is sent, as `OpenAiProvider` does: credentials travel only in headers.
 
 ## Assertions
 
@@ -45,6 +46,16 @@
 - [ ] `chat_forcing_tool` sends `max_tokens` as `chat` does: the provider's cap, lowered to what remains of a non-zero budget.
 - [ ] A 400 answering a `chat_forcing_tool` request comes back as `BadRequest`, which is not retryable.
 - [ ] A `chat_forcing_tool` call produces the `chat {model}` span with the token attributes `chat` records.
+
+### Endpoint (Anthropic)
+
+- [ ] Without `with_base_url`, `chat`, `chat_stream` and `chat_forcing_tool` each post to `https://api.anthropic.com/v1/messages`
+- [ ] With `with_base_url("http://127.0.0.1:8080")`, each of the three posts to `http://127.0.0.1:8080/v1/messages`
+- [ ] A base URL with a path keeps it (`https://gateway.example/anthropic` posts to `https://gateway.example/anthropic/v1/messages`), and a trailing `/` on the base URL is not doubled
+- [ ] The headers and the body of a request are the same with and without a base URL
+- [ ] The `chat` span's `server.address` and `server.port` are `api.anthropic.com` and 443 without a base URL, `127.0.0.1` and 8080 for `http://127.0.0.1:8080`, and `gateway.example` and 443 for `https://gateway.example/anthropic`, on `chat`, `chat_stream` and `chat_forcing_tool`
+- [ ] A base URL that is not a URL fails `chat`, `chat_stream` and `chat_forcing_tool` with `ProviderError::Other` and no request is sent
+- [ ] A base URL carrying a user name or a password fails the call with `ProviderError::Other`, no request is sent, and the error's text contains neither
 
 ## Observability (see S010 for conventions)
 
