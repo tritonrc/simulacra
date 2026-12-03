@@ -38,24 +38,24 @@
 
 ### Forced tool (Anthropic)
 
-- [ ] A `chat_forcing_tool` request body carries `tool_choice` equal to `{"type": "tool", "name": <tool_name>}`, and with that key removed it equals the body `chat` sends for the same messages, tools and budget.
-- [ ] The same holds with prompt caching on: the forced request carries the `cache_control` that `chat`'s does.
-- [ ] `chat` and `chat_stream` request bodies carry no `tool_choice` key.
-- [ ] A `chat_forcing_tool` reply holding a `tool_use` block comes back as a `ProviderResponse` with that tool call, finish reason `ToolUse` and the reply's token usage.
-- [ ] `chat_forcing_tool` with an exhausted budget returns `BudgetExhausted` and sends no request.
-- [ ] `chat_forcing_tool` sends `max_tokens` as `chat` does: the provider's cap, lowered to what remains of a non-zero budget.
-- [ ] A 400 answering a `chat_forcing_tool` request comes back as `BadRequest`, which is not retryable.
-- [ ] A `chat_forcing_tool` call produces the `chat {model}` span with the token attributes `chat` records.
+- [x] A `chat_forcing_tool` request body carries `tool_choice` equal to `{"type": "tool", "name": <tool_name>}`, and with that key removed it equals the body `chat` sends for the same messages, tools and budget.
+- [x] The same holds with prompt caching on: the forced request carries the `cache_control` that `chat`'s does.
+- [x] `chat` and `chat_stream` request bodies carry no `tool_choice` key.
+- [x] A `chat_forcing_tool` reply holding a `tool_use` block comes back as a `ProviderResponse` with that tool call, finish reason `ToolUse` and the reply's token usage.
+- [x] `chat_forcing_tool` with an exhausted budget returns `BudgetExhausted` and sends no request.
+- [x] `chat_forcing_tool` sends `max_tokens` as `chat` does: the provider's cap, lowered to what remains of a non-zero budget.
+- [x] A 400 answering a `chat_forcing_tool` request comes back as `BadRequest`, which is not retryable.
+- [x] A `chat_forcing_tool` call produces the `chat {model}` span with the token attributes `chat` records.
 
 ### Endpoint (Anthropic)
 
-- [ ] Without `with_base_url`, `chat`, `chat_stream` and `chat_forcing_tool` each post to `https://api.anthropic.com/v1/messages`
-- [ ] With `with_base_url("http://127.0.0.1:8080")`, each of the three posts to `http://127.0.0.1:8080/v1/messages`
-- [ ] A base URL with a path keeps it (`https://gateway.example/anthropic` posts to `https://gateway.example/anthropic/v1/messages`), and a trailing `/` on the base URL is not doubled
-- [ ] The headers and the body of a request are the same with and without a base URL
-- [ ] The `chat` span's `server.address` and `server.port` are `api.anthropic.com` and 443 without a base URL, `127.0.0.1` and 8080 for `http://127.0.0.1:8080`, and `gateway.example` and 443 for `https://gateway.example/anthropic`, on `chat`, `chat_stream` and `chat_forcing_tool`
-- [ ] A base URL that is not a URL fails `chat`, `chat_stream` and `chat_forcing_tool` with `ProviderError::Other` and no request is sent
-- [ ] A base URL carrying a user name or a password fails the call with `ProviderError::Other`, no request is sent, and the error's text contains neither
+- [x] Without `with_base_url`, `chat`, `chat_stream` and `chat_forcing_tool` each post to `https://api.anthropic.com/v1/messages`
+- [x] With `with_base_url("http://127.0.0.1:8080")`, each of the three posts to `http://127.0.0.1:8080/v1/messages`
+- [x] A base URL with a path keeps it (`https://gateway.example/anthropic` posts to `https://gateway.example/anthropic/v1/messages`), and a trailing `/` on the base URL is not doubled
+- [x] The headers and the body of a request are the same with and without a base URL
+- [x] The `chat` span's `server.address` and `server.port` are `api.anthropic.com` and 443 without a base URL, `127.0.0.1` and 8080 for `http://127.0.0.1:8080`, and `gateway.example` and 443 for `https://gateway.example/anthropic`, on `chat`, `chat_stream` and `chat_forcing_tool`
+- [x] A base URL that is not a URL fails `chat`, `chat_stream` and `chat_forcing_tool` with `ProviderError::Other` and no request is sent
+- [x] A base URL carrying a user name or a password fails the call with `ProviderError::Other`, no request is sent, and the error's text contains neither
 
 ## Observability (see S010 for conventions)
 

@@ -3,6 +3,7 @@
 mod api_types;
 mod cache_breakpoints;
 mod client;
+mod endpoint;
 mod output_cap;
 mod stream_error;
 

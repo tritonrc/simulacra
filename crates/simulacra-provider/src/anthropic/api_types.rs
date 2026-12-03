@@ -13,6 +13,8 @@ pub(crate) struct ApiRequest<'a> {
     pub system: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<ApiTool<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_choice: Option<ToolChoice<'a>>,
     /// Automatic prompt caching: Anthropic places the breakpoint on the last
     /// cacheable block. A later call may read that prefix back (see S065).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -32,6 +34,12 @@ impl ApiRequest<'_> {
         super::cache_breakpoints::apply(&mut body, &self.cache_breakpoints);
         serde_json::to_vec(&body)
     }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum ToolChoice<'a> {
+    Tool { name: &'a str },
 }
 
 #[derive(Debug, Serialize)]
@@ -443,6 +451,7 @@ pub(crate) fn build_request_parts<'a>(
         messages: api_messages,
         system: system_text,
         tools: api_tools,
+        tool_choice: None,
         cache_control: None,
         cache_breakpoints,
     }

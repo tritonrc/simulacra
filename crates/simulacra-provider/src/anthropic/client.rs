@@ -12,6 +12,7 @@ use simulacra_types::{
 };
 use tracing::Instrument;
 
+use super::endpoint;
 use super::output_cap;
 use super::stream_error::{self, read_error};
 use crate::transport::{TransportStage, transport_error};
@@ -241,7 +242,6 @@ impl HttpClient for ReqwestClient {
 
 // ── AnthropicProvider ──────────────────────────────────────────────
 
-const ANTHROPIC_API_URL: &str = "https://api.anthropic.com/v1/messages";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 /// Anthropic API provider.
@@ -251,6 +251,7 @@ pub struct AnthropicProvider {
     http: Box<dyn HttpClient>,
     max_output_tokens: u32,
     prompt_caching: bool,
+    base_url: Option<String>,
 }
 
 impl AnthropicProvider {
@@ -262,6 +263,7 @@ impl AnthropicProvider {
             http: Box::new(ReqwestClient::new()),
             max_output_tokens: output_cap::DEFAULT_MAX_OUTPUT_TOKENS,
             prompt_caching: false,
+            base_url: None,
         }
     }
 
@@ -313,12 +315,13 @@ impl AnthropicProvider {
             http,
             max_output_tokens: output_cap::DEFAULT_MAX_OUTPUT_TOKENS,
             prompt_caching: false,
+            base_url: None,
         }
     }
 
     /// Send requests to `<base_url>/v1/messages` instead of Anthropic's API (S007).
-    pub fn with_base_url(self, base_url: impl Into<String>) -> Self {
-        let _ = base_url.into();
+    pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = Some(base_url.into());
         self
     }
 
@@ -330,8 +333,7 @@ impl AnthropicProvider {
         budget: &'a mut ResourceBudget,
         tool_name: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<ProviderResponse, ProviderError>> + Send + 'a>> {
-        let _ = tool_name;
-        self.chat(messages, tools, budget)
+        self.chat_with_tool_choice(messages, tools, budget, Some(tool_name))
     }
 
     /// Returns the configured model name.
@@ -790,6 +792,22 @@ impl Provider for AnthropicProvider {
         tools: &'a [ToolDefinition],
         budget: &'a mut ResourceBudget,
     ) -> Pin<Box<dyn Future<Output = Result<ProviderResponse, ProviderError>> + Send + 'a>> {
+        self.chat_with_tool_choice(messages, tools, budget, None)
+    }
+
+    fn as_streaming(&self) -> Option<&dyn StreamingProvider> {
+        Some(self)
+    }
+}
+
+impl AnthropicProvider {
+    fn chat_with_tool_choice<'a>(
+        &'a self,
+        messages: &'a [Message],
+        tools: &'a [ToolDefinition],
+        budget: &'a mut ResourceBudget,
+        forced_tool: Option<&'a str>,
+    ) -> Pin<Box<dyn Future<Output = Result<ProviderResponse, ProviderError>> + Send + 'a>> {
         // S007: Budget is checked BEFORE making the API call.
         // Do synchronous work (budget check, serialization) before entering async.
         let budget_check = budget.check_budget();
@@ -798,8 +816,13 @@ impl Provider for AnthropicProvider {
         }
 
         // Build and serialize the request body synchronously.
+        let endpoint = match endpoint::resolve(self.base_url.as_deref()) {
+            Ok(e) => e,
+            Err(e) => return Box::pin(async move { Err(e) }),
+        };
         let max_tokens = output_cap::request_max_tokens(budget, self.max_output_tokens);
-        let api_req = self.request(messages, tools, max_tokens);
+        let mut api_req = self.request(messages, tools, max_tokens);
+        api_req.tool_choice = forced_tool.map(|name| api_types::ToolChoice::Tool { name });
         let body = match api_req.body() {
             Ok(b) => b,
             Err(e) => {
@@ -831,8 +854,8 @@ impl Provider for AnthropicProvider {
             "gen_ai.request.model" = model.as_str(),
             "gen_ai.provider.name" = "anthropic",
             "gen_ai.request.max_tokens" = max_tokens as u64,
-            "server.address" = "api.anthropic.com",
-            "server.port" = 443u64,
+            "server.address" = endpoint.host.as_str(),
+            "server.port" = u64::from(endpoint.port),
             // Response attributes — recorded after the call
             "gen_ai.usage.input_tokens" = tracing::field::Empty,
             "gen_ai.usage.output_tokens" = tracing::field::Empty,
@@ -843,7 +866,7 @@ impl Provider for AnthropicProvider {
         let fut = async move {
             let call_start = std::time::Instant::now();
 
-            let http_resp = http.post(ANTHROPIC_API_URL, &headers, &body).await?;
+            let http_resp = http.post(&endpoint.url, &headers, &body).await?;
 
             if http_resp.status != 200 {
                 // Try to parse the error body for a message.
@@ -995,10 +1018,6 @@ impl Provider for AnthropicProvider {
         };
         Box::pin(fut.instrument(span))
     }
-
-    fn as_streaming(&self) -> Option<&dyn StreamingProvider> {
-        Some(self)
-    }
 }
 
 impl StreamingProvider for AnthropicProvider {
@@ -1014,6 +1033,10 @@ impl StreamingProvider for AnthropicProvider {
             return Box::pin(async move { Err(ProviderError::BudgetExhausted(e)) });
         }
 
+        let endpoint = match endpoint::resolve(self.base_url.as_deref()) {
+            Ok(e) => e,
+            Err(e) => return Box::pin(async move { Err(e) }),
+        };
         let max_tokens = output_cap::request_max_tokens(budget, self.max_output_tokens);
         let api_req = self.request(messages, tools, max_tokens);
         let body = match api_req.body() {
@@ -1043,8 +1066,8 @@ impl StreamingProvider for AnthropicProvider {
             "gen_ai.request.model" = model.as_str(),
             "gen_ai.provider.name" = "anthropic",
             "gen_ai.request.max_tokens" = max_tokens as u64,
-            "server.address" = "api.anthropic.com",
-            "server.port" = 443u64,
+            "server.address" = endpoint.host.as_str(),
+            "server.port" = u64::from(endpoint.port),
             "gen_ai.usage.input_tokens" = tracing::field::Empty,
             "gen_ai.usage.output_tokens" = tracing::field::Empty,
             "gen_ai.response.id" = tracing::field::Empty,
@@ -1055,7 +1078,7 @@ impl StreamingProvider for AnthropicProvider {
             let call_start = std::time::Instant::now();
             let mut emitter = AnthropicStreamEmitter::new(&model, stream_sink);
             let http_resp = http
-                .post_stream(ANTHROPIC_API_URL, &headers, &body, &mut emitter)
+                .post_stream(&endpoint.url, &headers, &body, &mut emitter)
                 .await?;
 
             if http_resp.status != 200 {
