@@ -239,6 +239,7 @@ async fn all_methods_preserve_the_base_url_path() {
 #[tokio::test]
 async fn all_methods_join_a_gateway_path_with_a_single_slash() {
     assert_request_urls(Some("https://gateway.example/anthropic/"), GATEWAY_URL).await;
+    assert_request_urls(Some("https://gateway.example/anthropic//"), GATEWAY_URL).await;
 }
 
 #[tokio::test]

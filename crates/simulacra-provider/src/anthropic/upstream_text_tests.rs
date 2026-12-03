@@ -70,7 +70,15 @@ impl ProviderStreamSink for IgnoreEvents {
 }
 
 async fn call(method: Method, reply: Reply) -> Result<ProviderResponse, ProviderError> {
-    let provider = AnthropicProvider::with_http_client(KEY, MODEL, Box::new(FixedReply(reply)));
+    call_with_key(method, reply, KEY).await
+}
+
+async fn call_with_key(
+    method: Method,
+    reply: Reply,
+    key: &str,
+) -> Result<ProviderResponse, ProviderError> {
+    let provider = AnthropicProvider::with_http_client(key, MODEL, Box::new(FixedReply(reply)));
     let messages = [Message {
         role: Role::User,
         content: "What is the weather in Denver?".into(),
@@ -143,11 +151,47 @@ fn texts(error: &ProviderError) -> [String; 2] {
     [error.to_string(), format!("{error:?}")]
 }
 
+fn invalid_json_reply() -> Reply {
+    Reply {
+        status: 200,
+        content_type: "application/json",
+        retry_after: None,
+        body: serde_json::to_vec(&json!({
+            "id": "msg_invalid",
+            "model": MODEL,
+            "content": [],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": KEY, "output_tokens": 0}
+        }))
+        .unwrap(),
+    }
+}
+
 fn assert_masked(error: &ProviderError, context: &str) {
     for text in texts(error) {
         assert!(!text.contains(KEY), "{context} leaked the key: {text}");
         assert!(text.contains(REDACTED), "{context} not masked: {text}");
     }
+}
+
+async fn assert_masked_json_parse_error(method: Method) {
+    let error = call(method, invalid_json_reply()).await.unwrap_err();
+    assert_masked(&error, &format!("{method:?}"));
+}
+
+#[tokio::test]
+async fn chat_masks_the_json_parse_error() {
+    assert_masked_json_parse_error(Method::Chat).await;
+}
+
+#[tokio::test]
+async fn chat_stream_masks_the_json_parse_error() {
+    assert_masked_json_parse_error(Method::ChatStream).await;
+}
+
+#[tokio::test]
+async fn chat_forcing_tool_masks_the_json_parse_error() {
+    assert_masked_json_parse_error(Method::ChatForcingTool).await;
 }
 
 fn message_of(error: ProviderError) -> String {
@@ -293,6 +337,47 @@ async fn a_streamed_error_event_message_is_bounded() {
     }
 }
 
+async fn assert_masked_permission_error(method: Method) {
+    let reply = stream_error("permission_error", "invalid key permission");
+    let error = call_with_key(method, reply, "permission")
+        .await
+        .unwrap_err();
+    let ProviderError::AuthError(message) = error else {
+        panic!("expected an auth error, got {error:?}");
+    };
+    assert_eq!(message, "invalid key <redacted>");
+}
+
+#[tokio::test]
+async fn chat_preserves_the_streamed_permission_error_kind() {
+    assert_masked_permission_error(Method::Chat).await;
+}
+
+#[tokio::test]
+async fn chat_stream_preserves_the_streamed_permission_error_kind() {
+    assert_masked_permission_error(Method::ChatStream).await;
+}
+
+async fn assert_bounded_streamed_server_error(method: Method) {
+    let reply = stream_error("api_error", &"a".repeat(600));
+    let error = call(method, reply).await.unwrap_err();
+    let ProviderError::ServerError(message) = error else {
+        panic!("expected a server error, got {error:?}");
+    };
+    assert_eq!(message.chars().count(), 512, "{message}");
+    assert!(message.ends_with("..."), "{message}");
+}
+
+#[tokio::test]
+async fn chat_bounds_the_whole_streamed_server_error() {
+    assert_bounded_streamed_server_error(Method::Chat).await;
+}
+
+#[tokio::test]
+async fn chat_stream_bounds_the_whole_streamed_server_error() {
+    assert_bounded_streamed_server_error(Method::ChatStream).await;
+}
+
 #[derive(Default)]
 struct EventText(String);
 
@@ -350,6 +435,12 @@ async fn the_log_line_for_an_upstream_error_carries_the_masked_text() {
                 events.iter().any(|event| event.contains(REDACTED)),
                 "{context} logged no masked text: {events:?}"
             );
+            assert!(
+                events
+                    .iter()
+                    .any(|event| event.contains("invalid key <redacted>")),
+                "{context} lost the upstream message: {events:?}"
+            );
         }
     }
 }
@@ -376,6 +467,12 @@ async fn the_log_line_for_a_non_json_body_carries_the_masked_text() {
             assert!(
                 events.iter().any(|event| event.contains(REDACTED)),
                 "{context} logged no masked text: {events:?}"
+            );
+            assert!(
+                events
+                    .iter()
+                    .any(|event| event.contains("gateway rejected <redacted>")),
+                "{context} lost the upstream message: {events:?}"
             );
         }
     }
