@@ -89,8 +89,8 @@ tracing-opentelemetry = "0.32"
 opentelemetry-appender-tracing = "0.31"
 
 # QuickJS
-rquickjs = { version = "0.12", features = ["bindgen", "loader", "macro", "futures"] }
-rquickjs-serde = "0.6.1"
+rquickjs = { version = "0.15", features = ["bindgen", "loader", "macro", "futures"] }
+rquickjs-serde = "0.9.0"
 
 # Internal crates
 simulacra-types = { path = "crates/simulacra-types" }

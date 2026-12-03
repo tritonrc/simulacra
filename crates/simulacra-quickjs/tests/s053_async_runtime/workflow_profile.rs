@@ -1,5 +1,34 @@
 use super::support::*;
 
+#[tokio::test(flavor = "current_thread")]
+async fn workflow_queued_exception_keeps_its_message_and_stack() {
+    let error = JsRuntime::eval_workflow_module_with_setup(
+        r#"
+        queueMicrotask(function reportQueuedWorkflowError() {
+          throw new Error("workflow microtask failed: before\uD800after");
+        });
+        await Promise.resolve();
+        globalThis.__simulacraWorkflowResult__ = "finished";
+        "#,
+        |_| Ok(()),
+    )
+    .await
+    .expect_err("a throwing workflow microtask should end evaluation");
+
+    let message = execution_message(error);
+    assert!(
+        message.contains("workflow microtask failed: before\u{FFFD}\u{FFFD}\u{FFFD}after"),
+        "expected the microtask exception message, got {message:?}"
+    );
+    assert!(
+        message
+            .lines()
+            .skip(1)
+            .any(|line| line.contains("reportQueuedWorkflowError")),
+        "expected the microtask's stack frame, got {message:?}"
+    );
+}
+
 #[test]
 fn workflow_host_profile_removes_restricted_apis_from_the_shared_runtime() {
     let vfs: Arc<dyn VirtualFs> = Arc::new(MemoryFs::new());

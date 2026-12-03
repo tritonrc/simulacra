@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -6,7 +6,9 @@ use std::time::Instant;
 
 use rquickjs::context::EvalOptions;
 use rquickjs::promise::MaybePromise;
-use rquickjs::{CatchResultExt, Promise, Value};
+use rquickjs::{
+    Array, AsyncContext, AsyncRuntime, CatchResultExt, Function, JobError, Promise, Value,
+};
 use tracing::Instrument;
 
 use super::JsRuntime;
@@ -99,24 +101,7 @@ impl JsRuntime {
         let (rt, ctx) = self
             .fresh_async_engine(allowed_remote_urls, fetched_remote_urls)
             .await?;
-        // The interrupt fires INSIDE the engine as an opaque exception whose
-        // text is indistinguishable from a user `throw new Error("interrupted")`.
-        // So the deadline signal is NOT read from the message: the handler sets
-        // this flag as it trips, and a caught exception is a deadline only when
-        // the flag is set. User text is never the classifier.
-        let interrupt_fired = Rc::new(RefCell::new(false));
-        rt.set_interrupt_handler({
-            let interrupt_fired = Rc::clone(&interrupt_fired);
-            Some(Box::new(move || {
-                if Instant::now() >= deadline {
-                    *interrupt_fired.borrow_mut() = true;
-                    true
-                } else {
-                    false
-                }
-            }))
-        })
-        .await;
+        let interrupt_fired = Self::install_deadline_interrupt(&rt, deadline).await;
 
         let is_module = code.contains("import ") || code.contains("export ");
         // Host calls the script makes read this cutoff, since the engine cannot
@@ -145,13 +130,7 @@ impl JsRuntime {
             }),
         )
         .await;
-
-        // Re-type the interrupt as the deadline variant — keyed on the flag,
-        // not the message.
-        match outcome {
-            Err(JsError::Execution(_)) if *interrupt_fired.borrow() => Err(JsError::Timeout),
-            other => other,
-        }
+        Self::finish_evaluation(&rt, deadline, &interrupt_fired, outcome).await
     }
 
     pub(super) async fn eval_workflow_module_inner<F>(
@@ -170,8 +149,7 @@ impl JsRuntime {
             let (rt, ctx) = self
                 .fresh_async_engine(allowed_remote_urls, fetched_remote_urls)
                 .await?;
-            rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)))
-                .await;
+            let interrupt_fired = Self::install_deadline_interrupt(&rt, deadline).await;
 
             let mut setup = Some(setup);
             let evaluation = ctx.async_with(async move |ctx| {
@@ -201,10 +179,105 @@ impl JsRuntime {
                 rquickjs_serde::from_value(result)
                     .map_err(|error| JsError::Execution(error.to_string()))
             });
-            simulacra_types::evaluation_deadline::scoped(deadline, evaluation).await
+            let outcome = simulacra_types::evaluation_deadline::scoped(deadline, evaluation).await;
+            Self::finish_evaluation(&rt, deadline, &interrupt_fired, outcome).await
         })
         .await
         .map_err(|_| JsError::Timeout)?
+    }
+
+    async fn install_deadline_interrupt(rt: &AsyncRuntime, deadline: Instant) -> Rc<Cell<bool>> {
+        // Classify an engine interrupt using the handler's signal, independent
+        // of any exception text the script can supply.
+        let interrupt_fired = Rc::new(Cell::new(false));
+        let signal = Rc::clone(&interrupt_fired);
+        rt.set_interrupt_handler(Some(Box::new(move || {
+            let expired = Instant::now() >= deadline;
+            signal.set(expired);
+            expired
+        })))
+        .await;
+        interrupt_fired
+    }
+
+    async fn finish_evaluation<T>(
+        rt: &AsyncRuntime,
+        deadline: Instant,
+        interrupt_fired: &Cell<bool>,
+        outcome: Result<Result<T, JsError>, JobError>,
+    ) -> Result<T, JsError> {
+        let error = match outcome {
+            Ok(Err(JsError::Execution(_))) | Err(_) if interrupt_fired.get() => {
+                return Err(JsError::Timeout);
+            }
+            Ok(result) => return result,
+            Err(error) => error,
+        };
+        let mut message = error.to_string();
+        if Instant::now() >= deadline {
+            return Err(JsError::Execution(message));
+        }
+        // Use a fresh realm on the same runtime to keep formatting and any
+        // engine errors it raises independent of the script's stack hooks.
+        let Ok(ctx) = AsyncContext::full(rt).await else {
+            return Err(JsError::Execution(message));
+        };
+        let diagnostic = ctx.with(|ctx| {
+            if Instant::now() >= deadline {
+                return None;
+            }
+            let value = error.into_value(&ctx).ok()?;
+            // The native Error class check excludes proxies before property
+            // inspection. The helper reads only primitive string details.
+            if !value.is_error() {
+                return None;
+            }
+            // The pristine native stack getter reads the Error's internal slot.
+            let format: Function<'_> = ctx
+                .eval(
+                    r#"
+                    error => {
+                        function ownString(key) {
+                            const descriptor = Object.getOwnPropertyDescriptor(error, key);
+                            if (descriptor && Object.hasOwn(descriptor, "value")) {
+                                const value = descriptor.value;
+                                if (typeof value === "string") return value;
+                            }
+                        }
+                        const nativeStack =
+                            Object.getOwnPropertyDescriptor(Error.prototype, "stack").get;
+                        return [
+                            ownString("message"),
+                            ownString("stack") ?? Reflect.apply(nativeStack, error, []),
+                        ];
+                    }
+                    "#,
+                )
+                .ok()?;
+            let details: Array<'_> = format.call((value,)).ok()?;
+            let read = |index| {
+                details
+                    .get::<Value<'_>>(index)
+                    .ok()?
+                    .as_string()?
+                    .to_string_lossy()
+                    .ok()
+            };
+            Some((read(0), read(1)))
+        });
+        if let Some((error_message, stack)) =
+            simulacra_types::evaluation_deadline::scoped(deadline, diagnostic).await
+        {
+            if let Some(error_message) = error_message {
+                message.push_str(": ");
+                message.push_str(&error_message);
+            }
+            if let Some(stack) = stack {
+                message.push('\n');
+                message.push_str(&stack);
+            }
+        }
+        Err(JsError::Execution(message))
     }
 
     async fn eval_as_script_async(
