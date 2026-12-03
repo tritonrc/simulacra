@@ -1395,3 +1395,77 @@ async fn semantic_search_records_reindexing_false_when_backlog_empty() {
         "memory.search.reindexing must be false when backlog is empty (span={span:?})"
     );
 }
+
+#[tokio::test]
+async fn memory_tools_invoke_overriding_hooks_synchronously() {
+    #[derive(Default)]
+    struct SyncMemoryProbe(Mutex<Vec<(String, Phase)>>);
+
+    impl HookModule for SyncMemoryProbe {
+        fn name(&self) -> &str {
+            "sync-memory-probe"
+        }
+
+        fn invoke(&self, phase: Phase, op: Operation, context: &str) -> Result<Verdict, HookError> {
+            assert_eq!(op, Operation::ToolCall);
+            let ctx: Value = serde_json::from_str(context).unwrap();
+            self.0
+                .lock()
+                .unwrap()
+                .push((ctx["tool"].as_str().unwrap().into(), phase));
+            Ok(Verdict::Continue(None))
+        }
+
+        fn invoke_async<'a>(
+            &'a self,
+            phase: Phase,
+            op: Operation,
+            _context: &'a str,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<Verdict, HookError>> + Send + 'a>>
+        {
+            panic!("memory-owned {op}/{phase} hooks must run synchronously")
+        }
+    }
+
+    let harness = build_harness();
+    let path = "/var/memory/self/s066.txt";
+    let text = "test memory entry";
+    seed_chunk(&harness, path, text);
+
+    let probe = Arc::new(SyncMemoryProbe::default());
+    let mut pipeline = HookPipeline::new();
+    pipeline.add(Operation::ToolCall, probe.clone());
+    let pipeline = Arc::new(pipeline);
+    let mut registry = build_registry(&harness, Some(pipeline.clone()));
+    registry.set_pipeline(pipeline);
+    let token = capability_token(harness.capability.clone());
+
+    let hits = registry
+        .call(
+            "semantic_search",
+            json!({"query": text, "scope": "/var/memory/self", "k": 1}),
+            &token,
+        )
+        .await
+        .unwrap();
+    let hit = &hits["hits"][0];
+    assert_eq!(hit["path"], path);
+    let chunk = registry
+        .call(
+            "memory_read_chunk",
+            json!({"hit_id": hit["hit_id"].as_str().unwrap()}),
+            &token,
+        )
+        .await
+        .unwrap();
+    assert_eq!(chunk["content"], text);
+    assert_eq!(
+        *probe.0.lock().unwrap(),
+        [
+            ("semantic_search".into(), Phase::Before),
+            ("semantic_search".into(), Phase::After),
+            ("memory_read_chunk".into(), Phase::Before),
+            ("memory_read_chunk".into(), Phase::After),
+        ]
+    );
+}
