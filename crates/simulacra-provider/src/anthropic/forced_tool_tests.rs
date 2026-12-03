@@ -295,7 +295,14 @@ async fn forced_call_propagates_the_api_400_as_nonretryable() {
         .await
         .unwrap_err();
 
-    assert_eq!(requests.take_bodies().len(), 1);
+    let [body]: [Value; 1] = requests
+        .take_bodies()
+        .try_into()
+        .expect("one forced request");
+    assert_eq!(
+        body["tool_choice"],
+        json!({"type": "tool", "name": "unlisted_tool"})
+    );
     assert!(
         matches!(&error, ProviderError::BadRequest(message) if message == "unknown tool"),
         "{error:?}"

@@ -209,6 +209,10 @@ async fn all_methods_preserve_headers_and_json_when_the_endpoint_changes() {
     for method in METHODS {
         let default = successful_request(method, None).await;
         let configured = successful_request(method, Some(LOCAL_BASE_URL)).await;
+        assert!(
+            default.headers.iter().any(|(name, _)| name == "x-api-key"),
+            "{method:?} sends x-api-key"
+        );
         assert_eq!(configured.headers, default.headers, "{method:?} headers");
         assert_eq!(configured.body, default.body, "{method:?} JSON body");
         configured_urls.push(configured.url);
@@ -301,6 +305,11 @@ async fn all_methods_trace_the_configured_host_and_explicit_port() {
 #[tokio::test]
 async fn all_methods_trace_the_gateway_host_and_default_https_port() {
     assert_span_endpoints(Some(GATEWAY_BASE_URL), "gateway.example", 443).await;
+}
+
+#[tokio::test]
+async fn all_methods_trace_the_http_default_port() {
+    assert_span_endpoints(Some("http://gateway.example"), "gateway.example", 80).await;
 }
 
 async fn assert_rejected(base_url: &str, credentials: &[&str]) {
