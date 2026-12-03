@@ -57,12 +57,21 @@ data: {"type":"message_stop"}
 
 "#;
 
+type Headers = Vec<(String, String)>;
+
 #[derive(Clone, Default)]
-struct Requests(Arc<Mutex<Vec<Value>>>);
+struct Requests {
+    bodies: Arc<Mutex<Vec<Value>>>,
+    headers: Arc<Mutex<Vec<Headers>>>,
+}
 
 impl Requests {
     fn take_bodies(&self) -> Vec<Value> {
-        std::mem::take(&mut *self.0.lock().unwrap())
+        std::mem::take(&mut *self.bodies.lock().unwrap())
+    }
+
+    fn take_headers(&self) -> Vec<Headers> {
+        std::mem::take(&mut *self.headers.lock().unwrap())
     }
 }
 
@@ -77,11 +86,12 @@ impl HttpClient for RecordingHttpClient {
     fn post(
         &self,
         _url: &str,
-        _headers: &[(String, String)],
+        headers: &[(String, String)],
         body: &[u8],
     ) -> Pin<Box<dyn Future<Output = Result<HttpResponse, ProviderError>> + Send + '_>> {
         let body = serde_json::from_slice(body).expect("valid Anthropic request JSON");
-        self.requests.0.lock().unwrap().push(body);
+        self.requests.bodies.lock().unwrap().push(body);
+        self.requests.headers.lock().unwrap().push(headers.to_vec());
         Box::pin(async move {
             Ok(HttpResponse {
                 status: self.status,
@@ -177,6 +187,22 @@ async fn forced_choice_is_the_only_change_to_chat() {
     let (provider, requests) = tool_reply_fixture();
     let [chat, forced] = chat_and_forced_bodies(&provider, requests).await;
     assert_only_tool_choice_differs(chat, forced);
+}
+
+#[tokio::test]
+async fn forced_request_carries_the_headers_chat_sends() {
+    let (provider, requests) = tool_reply_fixture();
+    chat_and_forced_bodies(&provider, requests.clone()).await;
+
+    let [chat, forced]: [Headers; 2] = requests
+        .take_headers()
+        .try_into()
+        .expect("two requests, chat followed by forced chat");
+    assert!(
+        chat.contains(&("x-api-key".to_owned(), "fixture-key".to_owned())),
+        "{chat:?}"
+    );
+    assert_eq!(forced, chat);
 }
 
 #[tokio::test]

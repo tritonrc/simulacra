@@ -17,7 +17,7 @@ use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::{Layer, Registry};
 
 use super::AnthropicProvider;
-use super::client::{HttpClient, HttpResponse};
+use super::client::{HttpClient, HttpResponse, HttpStreamSink};
 
 const MODEL: &str = "claude-sonnet-4-20250514";
 const TOOL: &str = "get_weather";
@@ -68,7 +68,14 @@ enum Method {
 
 const METHODS: [Method; 3] = [Method::Chat, Method::ChatStream, Method::ChatForcingTool];
 
+#[derive(Debug, PartialEq, Eq)]
+enum Entry {
+    Buffered,
+    Streaming,
+}
+
 struct RecordedRequest {
+    entry: Entry,
     url: String,
     headers: Vec<(String, String)>,
     body: Value,
@@ -79,6 +86,29 @@ struct RecordingHttpClient {
     method: Method,
 }
 
+impl RecordingHttpClient {
+    fn record(&self, entry: Entry, url: &str, headers: &[(String, String)], body: &[u8]) {
+        self.requests.lock().unwrap().push(RecordedRequest {
+            entry,
+            url: url.to_owned(),
+            headers: headers.to_vec(),
+            body: serde_json::from_slice(body).expect("valid Anthropic request JSON"),
+        });
+    }
+
+    fn reply(&self) -> HttpResponse {
+        let (content_type, body) = match self.method {
+            Method::ChatStream => ("text/event-stream", STREAM_REPLY),
+            Method::Chat | Method::ChatForcingTool => ("application/json", TOOL_REPLY),
+        };
+        HttpResponse {
+            status: 200,
+            headers: HashMap::from([("content-type".into(), content_type.into())]),
+            body: body.to_vec(),
+        }
+    }
+}
+
 impl HttpClient for RecordingHttpClient {
     fn post(
         &self,
@@ -86,21 +116,23 @@ impl HttpClient for RecordingHttpClient {
         headers: &[(String, String)],
         body: &[u8],
     ) -> Pin<Box<dyn Future<Output = Result<HttpResponse, ProviderError>> + Send + '_>> {
-        self.requests.lock().unwrap().push(RecordedRequest {
-            url: url.to_owned(),
-            headers: headers.to_vec(),
-            body: serde_json::from_slice(body).expect("valid Anthropic request JSON"),
-        });
-        let (content_type, body) = match self.method {
-            Method::ChatStream => ("text/event-stream", STREAM_REPLY),
-            Method::Chat | Method::ChatForcingTool => ("application/json", TOOL_REPLY),
-        };
+        self.record(Entry::Buffered, url, headers, body);
+        Box::pin(async move { Ok(self.reply()) })
+    }
+
+    fn post_stream<'a>(
+        &'a self,
+        url: &'a str,
+        headers: &'a [(String, String)],
+        body: &'a [u8],
+        sink: &'a mut dyn HttpStreamSink,
+    ) -> Pin<Box<dyn Future<Output = Result<HttpResponse, ProviderError>> + Send + 'a>> {
+        self.record(Entry::Streaming, url, headers, body);
         Box::pin(async move {
-            Ok(HttpResponse {
-                status: 200,
-                headers: HashMap::from([("content-type".into(), content_type.into())]),
-                body: body.to_vec(),
-            })
+            let response = self.reply();
+            sink.begin(response.status, &response.headers)?;
+            sink.chunk(&response.body)?;
+            Ok(response)
         })
     }
 }
@@ -114,6 +146,17 @@ impl ProviderStreamSink for IgnoreEvents {
 async fn call(
     method: Method,
     base_url: Option<&str>,
+) -> (
+    Result<ProviderResponse, ProviderError>,
+    Vec<RecordedRequest>,
+) {
+    call_with_used_tokens(method, base_url, 25).await
+}
+
+async fn call_with_used_tokens(
+    method: Method,
+    base_url: Option<&str>,
+    used_tokens: u64,
 ) -> (
     Result<ProviderResponse, ProviderError>,
     Vec<RecordedRequest>,
@@ -145,7 +188,7 @@ async fn call(
         }),
     }];
     let mut budget = ResourceBudget::new(1000, 0, Decimal::ZERO, 0);
-    budget.used_tokens = 25;
+    budget.used_tokens = used_tokens;
     let result = match method {
         Method::Chat => provider.chat(&messages, &tools, &mut budget).await,
         Method::ChatStream => {
@@ -312,6 +355,50 @@ async fn all_methods_trace_the_http_default_port() {
     assert_span_endpoints(Some("http://gateway.example"), "gateway.example", 80).await;
 }
 
+#[tokio::test]
+async fn all_methods_keep_the_base_url_query_after_the_joined_path() {
+    assert_request_urls(
+        Some("https://gateway.example/anthropic?api-version=1"),
+        "https://gateway.example/anthropic/v1/messages?api-version=1",
+    )
+    .await;
+    assert_request_urls(
+        Some("https://gateway.example/anthropic/?api-version=1"),
+        "https://gateway.example/anthropic/v1/messages?api-version=1",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn all_methods_append_v1_messages_even_to_a_base_url_ending_in_v1() {
+    let expected = "https://gateway.example/v1/v1/messages";
+    assert_request_urls(Some("https://gateway.example/v1"), expected).await;
+    assert_request_urls(Some("https://gateway.example/v1/"), expected).await;
+}
+
+#[tokio::test]
+async fn chat_stream_posts_through_the_streaming_call_and_the_others_through_the_buffered_call() {
+    for method in METHODS {
+        let request = successful_request(method, Some(LOCAL_BASE_URL)).await;
+        let expected = match method {
+            Method::ChatStream => Entry::Streaming,
+            Method::Chat | Method::ChatForcingTool => Entry::Buffered,
+        };
+        assert_eq!(request.entry, expected, "{method:?} entry point");
+        assert_eq!(request.url, LOCAL_URL, "{method:?} URL");
+    }
+}
+
+#[tokio::test]
+async fn all_methods_post_to_an_ipv6_endpoint_in_brackets() {
+    assert_request_urls(Some("http://[::1]:8080"), "http://[::1]:8080/v1/messages").await;
+}
+
+#[tokio::test]
+async fn all_methods_trace_an_ipv6_host_without_brackets() {
+    assert_span_endpoints(Some("http://[::1]:8080"), "::1", 8080).await;
+}
+
 async fn assert_rejected(base_url: &str, credentials: &[&str]) {
     let mut outcomes = Vec::new();
     for method in METHODS {
@@ -356,4 +443,31 @@ async fn all_methods_reject_and_redact_a_user_name_without_a_password() {
 #[tokio::test]
 async fn all_methods_reject_and_redact_a_password_without_a_user_name() {
     assert_rejected("https://:secret-pass@gateway.example", &["secret-pass"]).await;
+}
+
+#[tokio::test]
+async fn all_methods_reject_an_ftp_base_url_before_posting() {
+    assert_rejected("ftp://gateway.example", &[]).await;
+}
+
+#[tokio::test]
+async fn all_methods_reject_a_websocket_base_url_before_posting() {
+    assert_rejected("ws://gateway.example:8080", &[]).await;
+}
+
+#[tokio::test]
+async fn all_methods_reject_a_file_base_url_before_posting() {
+    assert_rejected("file:///tmp/x", &[]).await;
+}
+
+#[tokio::test]
+async fn an_exhausted_budget_wins_over_a_malformed_base_url() {
+    for method in METHODS {
+        let (result, requests) = call_with_used_tokens(method, Some("not a url"), 1000).await;
+        assert!(
+            matches!(&result, Err(ProviderError::BudgetExhausted(_))),
+            "{method:?}: {result:?}"
+        );
+        assert!(requests.is_empty(), "{method:?} request count");
+    }
 }

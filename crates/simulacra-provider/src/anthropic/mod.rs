@@ -14,3 +14,5 @@ pub use client::AnthropicProvider;
 mod endpoint_tests;
 #[cfg(test)]
 mod forced_tool_tests;
+#[cfg(test)]
+mod upstream_text_tests;
