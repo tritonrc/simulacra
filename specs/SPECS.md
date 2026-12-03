@@ -37,3 +37,4 @@
 | [S064](S064-cell-fetch-hardening.md) | Cell fetch hardening: per-hop redirect authorization, https-only, prefetch walk deadline | Active — implemented on `js-cell-fetch-hardening` | `simulacra-http`, `simulacra-sandbox`, `simulacra-quickjs` |
 | [S065](S065-anthropic-prompt-caching.md) | Anthropic Automatic Prompt Caching | Active — implemented | `simulacra-provider` |
 | [S066](S066-async-tool-call-hooks.md) | A Rust Hook May Await on a Tool Call | Active | `simulacra-hooks`, `simulacra-tool` |
+| [S067](S067-amend-tool-definition.md) | A Host May Amend a Registered Tool's Definition | Draft | `simulacra-tool` |
