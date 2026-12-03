@@ -8,3 +8,6 @@ mod stream_error;
 
 pub use cache_breakpoints::cache_breakpoint_before;
 pub use client::AnthropicProvider;
+
+#[cfg(test)]
+mod forced_tool_tests;
