@@ -14,7 +14,8 @@
 7. Provider-native response blocks that are required for continuation (for example Anthropic `thinking` and `redacted_thinking` blocks) are preserved on `Message.provider_content`.
 8. Anthropic signed thinking blocks keep their `signature`; redacted thinking blocks keep their encrypted `data`. Continued tool-use requests send those provider-native blocks back before the assistant tool-use block.
 9. `AnthropicProvider::chat_forcing_tool(messages, tools, budget, tool_name)` is `chat` with one difference: the request carries `tool_choice: {"type": "tool", "name": tool_name}`, so the model must answer with a call of that tool. Everything else is `chat`'s: the budget check before the call, the output cap, prompt caching, the headers, the error mapping, the usage it returns, and the span and metrics. `chat` and `chat_stream` never send `tool_choice`. The provider does not check that `tool_name` is one of `tools`, and does not work around a model that rejects a forced tool: the API's 400 comes back as `BadRequest`. It is a method of `AnthropicProvider`, not of the `Provider` trait.
-10. `AnthropicProvider::with_base_url(base_url)` sends `chat`, `chat_stream` and `chat_forcing_tool` to `<base_url>/v1/messages` instead of `https://api.anthropic.com/v1/messages`. The base URL's own path is kept, and a trailing `/` is not doubled. The headers and the body are unchanged. The `chat` span's `server.address` and `server.port` are the host and port of the endpoint the request goes to, the scheme's default port when the URL names none. A base URL that is not a URL, or that carries a user name or password, fails every call with `ProviderError::Other` before any request is sent, as `OpenAiProvider` does: credentials travel only in headers.
+10. `AnthropicProvider::with_base_url(base_url)` sends `chat`, `chat_stream` and `chat_forcing_tool` to `<base_url>/v1/messages` instead of `https://api.anthropic.com/v1/messages`. The base URL's own path and query are kept, and a trailing `/` is not doubled. The suffix is always `/v1/messages`: a base URL that already ends in `/v1` posts to `.../v1/v1/messages`. The headers and the body are unchanged. The `chat` span's `server.address` and `server.port` are the host and port of the endpoint the request goes to: the scheme's default port when the URL names none, and an IPv6 address without its brackets. A base URL that is not a URL, whose scheme is not `http` or `https`, or that carries a user name or password, fails the call with `ProviderError::Other` before any request is sent, as `OpenAiProvider` does: credentials travel only in headers. The budget is still checked first, so a call with an exhausted budget returns `BudgetExhausted` whatever the base URL.
+11. The text of an upstream error is masked and bounded before `AnthropicProvider` returns or logs it, on `chat`, `chat_stream` and `chat_forcing_tool`: an endpoint can echo what it was sent. Every occurrence of the API key is replaced by `<redacted>`, and text longer than 512 characters is cut to 512, ending in `...`, as `OpenAiProvider` does. This covers the message of a non-200 reply, its raw body when it is not the API's error shape, and a streamed `error` event. A token carried in a base URL's path or query is not masked: credentials belong in the key.
 
 ## Assertions
 
@@ -41,7 +42,8 @@
 - [x] A `chat_forcing_tool` request body carries `tool_choice` equal to `{"type": "tool", "name": <tool_name>}`, and with that key removed it equals the body `chat` sends for the same messages, tools and budget.
 - [x] The same holds with prompt caching on: the forced request carries the `cache_control` that `chat`'s does.
 - [x] `chat` and `chat_stream` request bodies carry no `tool_choice` key.
-- [x] A `chat_forcing_tool` reply holding a `tool_use` block comes back as a `ProviderResponse` with that tool call, finish reason `ToolUse` and the reply's token usage.
+- [x] A `chat_forcing_tool` reply that ended with `tool_use` and holds a `tool_use` block comes back as a `ProviderResponse` with that tool call, finish reason `ToolUse` and the reply's token usage, as `chat` maps it.
+- [ ] A `chat_forcing_tool` request carries the headers `chat` sends for the same provider.
 - [x] `chat_forcing_tool` with an exhausted budget returns `BudgetExhausted` and sends no request.
 - [x] `chat_forcing_tool` sends `max_tokens` as `chat` does: the provider's cap, lowered to what remains of a non-zero budget.
 - [x] A 400 answering a `chat_forcing_tool` request comes back as `BadRequest`, which is not retryable.
@@ -56,6 +58,20 @@
 - [x] The `chat` span's `server.address` and `server.port` are `api.anthropic.com` and 443 without a base URL, `127.0.0.1` and 8080 for `http://127.0.0.1:8080`, and `gateway.example` and 443 for `https://gateway.example/anthropic`, on `chat`, `chat_stream` and `chat_forcing_tool`
 - [x] A base URL that is not a URL fails `chat`, `chat_stream` and `chat_forcing_tool` with `ProviderError::Other` and no request is sent
 - [x] A base URL carrying a user name or a password fails the call with `ProviderError::Other`, no request is sent, and the error's text contains neither
+
+- [ ] A base URL's query is kept after the joined path (`https://gateway.example/anthropic?api-version=1` posts to `https://gateway.example/anthropic/v1/messages?api-version=1`), and a base URL ending in `/v1` posts to `.../v1/v1/messages`
+- [ ] `chat_stream` sends through the HTTP client's streaming call and `chat` and `chat_forcing_tool` through its buffered call, each to the configured endpoint
+- [ ] For `http://[::1]:8080` the request goes to `http://[::1]:8080/v1/messages` and the span's `server.address` is `::1` and `server.port` 8080
+- [ ] A base URL whose scheme is not `http` or `https` (`ftp://gateway.example`, `ws://gateway.example:8080`, `file:///tmp/x`) fails `chat`, `chat_stream` and `chat_forcing_tool` with `ProviderError::Other` and no request is sent
+- [ ] With an exhausted budget and a base URL that is not a URL, each of the three returns `BudgetExhausted` and no request is sent
+
+### Upstream error text (Anthropic)
+
+- [ ] A non-200 reply whose error message contains the API key comes back, on `chat`, `chat_stream` and `chat_forcing_tool`, as an error whose `Display` and `Debug` text contain `<redacted>` and not the key, for a 400, a 401, a 500 and a 529
+- [ ] The same holds when the body is not the API's error shape and the raw body is used
+- [ ] An upstream message longer than 512 characters is cut to 512 characters ending in `...`; one of 512 or fewer is returned whole
+- [ ] The provider's log line for a non-200 reply, a 429 included, carries the masked text and not the key
+- [ ] A streamed `error` event whose message contains the API key comes back masked, from `chat_stream` and from a `chat` whose reply is an event stream
 
 ## Observability (see S010 for conventions)
 
