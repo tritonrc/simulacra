@@ -91,31 +91,15 @@ impl OpenAiConfig {
     }
 }
 
-const MAX_UPSTREAM_TEXT_CHARS: usize = 512;
-
 impl OpenAiConfig {
     /// An upstream error body can echo what it was sent (a gateway's "invalid
     /// key: ..." message), so every configured secret is masked and the text
     /// is bounded before it travels on in a `ProviderError`.
     pub(super) fn scrub_upstream_text(&self, text: &str) -> String {
-        let mut scrubbed = text.to_owned();
-        let secrets = std::iter::once(self.api_key.as_str())
+        let secrets: Vec<&str> = std::iter::once(self.api_key.as_str())
             .chain(self.extra_headers.iter().map(|(_, value)| value.as_str()))
-            .filter(|secret| !secret.is_empty());
-        // Longest first, so a secret containing another is masked whole.
-        let mut secrets: Vec<&str> = secrets.collect();
-        secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-        for secret in secrets {
-            scrubbed = scrubbed.replace(secret, "<redacted>");
-        }
-        if scrubbed.chars().count() <= MAX_UPSTREAM_TEXT_CHARS {
-            return scrubbed;
-        }
-        let cut = scrubbed
-            .char_indices()
-            .nth(MAX_UPSTREAM_TEXT_CHARS - 3)
-            .map_or(scrubbed.len(), |(index, _)| index);
-        format!("{}...", &scrubbed[..cut])
+            .collect();
+        crate::transport::scrub_upstream_text(text, &secrets)
     }
 }
 

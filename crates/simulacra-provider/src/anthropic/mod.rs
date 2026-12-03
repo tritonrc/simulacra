@@ -3,8 +3,16 @@
 mod api_types;
 mod cache_breakpoints;
 mod client;
+mod endpoint;
 mod output_cap;
 mod stream_error;
 
 pub use cache_breakpoints::cache_breakpoint_before;
 pub use client::AnthropicProvider;
+
+#[cfg(test)]
+mod endpoint_tests;
+#[cfg(test)]
+mod forced_tool_tests;
+#[cfg(test)]
+mod upstream_text_tests;
