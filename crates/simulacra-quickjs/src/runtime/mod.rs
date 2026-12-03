@@ -3,6 +3,9 @@ mod globals;
 mod host;
 mod modules;
 
+#[cfg(test)]
+mod eval_tests;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
