@@ -434,10 +434,7 @@ impl<'a> AnthropicSseAccumulator<'a> {
             Some("message_delta") => self.process_message_delta(&event),
             Some("message_stop") => {}
             Some("error") => {
-                return Err(stream_error::from_event(&stream_error::masked(
-                    &event,
-                    &self.api_key,
-                )));
+                return Err(stream_error::from_event_masking(&event, &self.api_key));
             }
             _ => {}
         }
@@ -936,7 +933,10 @@ impl AnthropicProvider {
             } else {
                 let api_resp: api_types::ApiResponse = serde_json::from_slice(&http_resp.body)
                     .map_err(|e| {
-                        ProviderError::Other(format!("failed to parse Anthropic response: {e}"))
+                        ProviderError::Other(crate::transport::scrub_upstream_text(
+                            &format!("failed to parse Anthropic response: {e}"),
+                            &[&api_key],
+                        ))
                     })?;
                 api_types::into_provider_response(api_resp)
             };
@@ -1145,7 +1145,10 @@ impl StreamingProvider for AnthropicProvider {
             } else {
                 let api_resp: api_types::ApiResponse = serde_json::from_slice(&http_resp.body)
                     .map_err(|e| {
-                        ProviderError::Other(format!("failed to parse Anthropic response: {e}"))
+                        ProviderError::Other(crate::transport::scrub_upstream_text(
+                            &format!("failed to parse Anthropic response: {e}"),
+                            &[&api_key],
+                        ))
                     })?;
                 api_types::into_provider_response(api_resp)
             };

@@ -13,40 +13,32 @@ pub(super) fn idle_timeout_client(read_timeout: Duration) -> reqwest::Client {
 
 /// An `error` event ends the stream without a `message_stop`. Accepting it as
 /// the end of the reply would pass a truncated or empty reply as a success.
-pub(super) fn from_event(event: &serde_json::Value) -> ProviderError {
+/// The kind is matched as sent; only the text that goes into the error is
+/// masked of the API key and bounded.
+pub(super) fn from_event_masking(event: &serde_json::Value, api_key: &str) -> ProviderError {
     let error = event.get("error");
     let field = |name: &str| {
         error
             .and_then(|e| e.get(name))
             .and_then(|v| v.as_str())
             .unwrap_or_default()
-            .to_owned()
     };
     let (kind, message) = (field("type"), field("message"));
-    match kind.as_str() {
-        "overloaded_error" => ProviderError::Overloaded(message),
+    let scrub = |text: &str| crate::transport::scrub_upstream_text(text, &[api_key]);
+    match kind {
+        "overloaded_error" => ProviderError::Overloaded(scrub(message)),
         "rate_limit_error" => ProviderError::RateLimit {
             retry_after_ms: None,
         },
-        "invalid_request_error" | "request_too_large" => ProviderError::BadRequest(message),
-        "authentication_error" | "permission_error" => ProviderError::AuthError(message),
-        _ => ProviderError::ServerError(format!("stream error {kind}: {message}")),
+        "invalid_request_error" | "request_too_large" => ProviderError::BadRequest(scrub(message)),
+        "authentication_error" | "permission_error" => ProviderError::AuthError(scrub(message)),
+        _ => ProviderError::ServerError(scrub(&format!("stream error {kind}: {message}"))),
     }
 }
 
-/// The event with its error `type` and `message` masked of the API key and
-/// bounded, ready for `from_event`.
-pub(super) fn masked(event: &serde_json::Value, api_key: &str) -> serde_json::Value {
-    let mut event = event.clone();
-    if let Some(error) = event.get_mut("error").and_then(|e| e.as_object_mut()) {
-        for name in ["type", "message"] {
-            if let Some(text) = error.get(name).and_then(|v| v.as_str()) {
-                let text = crate::transport::scrub_upstream_text(text, &[api_key]);
-                error.insert(name.to_owned(), serde_json::Value::String(text));
-            }
-        }
-    }
-    event
+#[cfg(test)]
+pub(super) fn from_event(event: &serde_json::Value) -> ProviderError {
+    from_event_masking(event, "")
 }
 
 pub(super) use crate::transport::read_error;

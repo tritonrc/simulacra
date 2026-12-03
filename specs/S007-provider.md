@@ -71,10 +71,10 @@
 - [x] An upstream message longer than 512 characters is cut to 512 characters ending in `...`; one of 512 or fewer is returned whole
 - [x] The provider's log line for a non-200 reply, a 429 included, carries the masked text and not the key
 - [x] A streamed `error` event whose message contains the API key comes back masked, from `chat_stream` and from a `chat` whose reply is an event stream
-- [ ] A 200 reply that cannot be parsed, whose parse failure quotes the API key, comes back as an error whose text contains `<redacted>` and not the key, on `chat`, `chat_stream` and `chat_forcing_tool`
-- [ ] A streamed `error` event is the error its `type` names even when that type contains the key's text: with the API key `permission`, a `permission_error` event is an `AuthError` whose text does not contain the key
-- [ ] A streamed `error` event of an unrecognised type with a message longer than 512 characters comes back as text of 512 characters ending in `...`
-- [ ] The log line for a non-200 reply keeps the rest of the upstream message around the masked key
+- [x] A 200 reply that cannot be parsed, whose parse failure quotes the API key, comes back as an error whose text contains `<redacted>` and not the key, on `chat`, `chat_stream` and `chat_forcing_tool`
+- [x] A streamed `error` event is the error its `type` names even when that type contains the key's text: with the API key `permission`, a `permission_error` event is an `AuthError` whose text does not contain the key
+- [x] A streamed `error` event of an unrecognised type with a message longer than 512 characters comes back as text of 512 characters ending in `...`
+- [x] The log line for a non-200 reply keeps the rest of the upstream message around the masked key
 
 ## Observability (see S010 for conventions)
 
