@@ -23,3 +23,7 @@ include!("subagent_spawn/child_cell_identity.rs");
 include!("subagent_spawn/child_provider_identity.rs");
 include!("subagent_spawn/child_environment_provider.rs");
 include!("subagent_spawn/child_environment_skills.rs");
+
+#[path = "support/s066.rs"]
+mod s066;
+include!("subagent_spawn/synchronous_spawn_hook.rs");
