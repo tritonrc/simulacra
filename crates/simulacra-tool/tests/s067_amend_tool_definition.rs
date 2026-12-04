@@ -31,8 +31,11 @@ fn schema(field: &str) -> Value {
 struct Echo {
     name: &'static str,
     revision: Arc<AtomicUsize>,
+    calls: Arc<Mutex<Vec<Value>>>,
     requires_shell: bool,
     owns_hooks: bool,
+    has_output_schema: bool,
+    supports_parallel: bool,
 }
 
 impl Echo {
@@ -40,8 +43,11 @@ impl Echo {
         Self {
             name,
             revision: Arc::default(),
+            calls: Arc::default(),
             requires_shell: false,
             owns_hooks: false,
+            has_output_schema: true,
+            supports_parallel: true,
         }
     }
 }
@@ -68,11 +74,12 @@ impl Tool for Echo {
     }
 
     fn output_schema(&self) -> Option<Value> {
-        Some(json!({ "type": "object", "title": self.name }))
+        self.has_output_schema
+            .then(|| json!({ "type": "object", "title": self.name }))
     }
 
     fn supports_parallel_tool_calls(&self) -> bool {
-        true
+        self.supports_parallel
     }
 
     fn waits_for_runtime_cancellation(&self) -> bool {
@@ -84,6 +91,7 @@ impl Tool for Echo {
         arguments: Value,
         _capability: &CapabilityToken,
     ) -> Pin<Box<dyn Future<Output = Result<Value, ToolError>> + Send + '_>> {
+        self.calls.lock().unwrap().push(arguments.clone());
         Box::pin(ready(Ok(arguments)))
     }
 
@@ -408,7 +416,8 @@ impl HookModule for TranslatePreset {
 #[tokio::test]
 async fn only_the_before_hook_translates_arguments_and_the_after_hook_sees_the_effective_call() {
     let mut registry = ToolRegistry::new();
-    registry.register(Box::new(Echo::new("echo"))).unwrap();
+    let echo = Echo::new("echo");
+    registry.register(Box::new(echo.clone())).unwrap();
     amend(&mut registry, "echo", Arc::new(advertise_host_argument)).unwrap();
     assert_eq!(
         json!(registry.definitions()),
@@ -421,13 +430,17 @@ async fn only_the_before_hook_translates_arguments_and_the_after_hook_sees_the_e
         registry.call("echo", caller.clone(), &token).await.unwrap(),
         caller
     );
+    assert_eq!(
+        echo.calls.lock().unwrap().as_slice(),
+        std::slice::from_ref(&caller),
+        "dispatch without a hook"
+    );
 
-    registry
-        .register(Box::new(Echo {
-            owns_hooks: true,
-            ..Echo::new("own_hooks")
-        }))
-        .unwrap();
+    let own_hooks = Echo {
+        owns_hooks: true,
+        ..Echo::new("own_hooks")
+    };
+    registry.register(Box::new(own_hooks.clone())).unwrap();
     amend(
         &mut registry,
         "own_hooks",
@@ -453,6 +466,16 @@ async fn only_the_before_hook_translates_arguments_and_the_after_hook_sees_the_e
         caller
     );
     assert_eq!(
+        echo.calls.lock().unwrap().as_slice(),
+        &[caller.clone(), effective.clone()],
+        "dispatch through the registry hook"
+    );
+    assert_eq!(
+        own_hooks.calls.lock().unwrap().as_slice(),
+        std::slice::from_ref(&caller),
+        "dispatch to a tool that owns its hooks"
+    );
+    assert_eq!(
         hook.calls.lock().unwrap().as_slice(),
         &[
             (Phase::Before, json!({"tool": "echo", "arguments": caller})),
@@ -467,16 +490,19 @@ async fn only_the_before_hook_translates_arguments_and_the_after_hook_sees_the_e
 #[test]
 fn amendments_preserve_exposure_capability_filtering_and_all_metadata_fields() {
     let mut registry = ToolRegistry::new();
+    // Name, exposure, shell requirement, output schema presence, and parallel support.
     let fixtures = [
-        ("direct", ToolExposure::Direct, true),
-        ("open_direct", ToolExposure::Direct, false),
-        ("later", ToolExposure::Deferred, true),
-        ("open_later", ToolExposure::Deferred, false),
-        ("hidden", ToolExposure::Hidden, false),
+        ("direct", ToolExposure::Direct, true, true, true),
+        ("open_direct", ToolExposure::Direct, false, true, false),
+        ("later", ToolExposure::Deferred, true, true, true),
+        ("open_later", ToolExposure::Deferred, false, false, true),
+        ("hidden", ToolExposure::Hidden, false, true, true),
     ];
-    for (name, exposure, requires_shell) in fixtures {
+    for (name, exposure, requires_shell, has_output_schema, supports_parallel) in fixtures {
         let tool = Echo {
             requires_shell,
+            has_output_schema,
+            supports_parallel,
             ..Echo::new(name)
         };
         registry
@@ -494,37 +520,49 @@ fn amendments_preserve_exposure_capability_filtering_and_all_metadata_fields() {
     };
     for amended in [false, true] {
         if amended {
-            for (name, _, _) in fixtures {
+            for (name, ..) in fixtures {
                 amend(&mut registry, name, Arc::new(advertise_host_argument)).unwrap();
             }
         }
 
-        assert_eq!(names(registry.definitions()), ["direct", "open_direct"]);
-        assert_eq!(
-            names(registry.definitions_for(&allowed)),
-            ["direct", "open_direct"]
-        );
-        assert_eq!(names(registry.definitions_for(&denied)), ["open_direct"]);
-        assert_eq!(names(registry.search_deferred("")), ["later", "open_later"]);
-        assert_eq!(
-            names(registry.search_deferred_for("", &allowed)),
-            ["later", "open_later"]
-        );
-        assert_eq!(
-            names(registry.search_deferred_for("", &denied)),
-            ["open_later"]
-        );
+        for (mut definitions, expected_names) in [
+            (registry.definitions(), &["direct", "open_direct"][..]),
+            (
+                registry.definitions_for(&allowed),
+                &["direct", "open_direct"],
+            ),
+            (registry.definitions_for(&denied), &["open_direct"]),
+            (registry.search_deferred(""), &["later", "open_later"]),
+            (
+                registry.search_deferred_for("", &allowed),
+                &["later", "open_later"],
+            ),
+            (registry.search_deferred_for("", &denied), &["open_later"]),
+        ] {
+            definitions.sort_by(|a, b| a.name.cmp(&b.name));
+            let expected: Vec<_> = expected_names
+                .iter()
+                .map(|&name| {
+                    if amended {
+                        expected_host_definition(name)
+                    } else {
+                        json!(Echo::new(name).definition())
+                    }
+                })
+                .collect();
+            assert_eq!(json!(definitions), json!(expected), "amended: {amended}");
+        }
 
-        for (name, exposure, _) in fixtures {
+        for (name, exposure, _, has_output_schema, supports_parallel) in fixtures {
             let metadata = registry
                 .metadata(name)
                 .expect("registered tool has metadata");
             assert_eq!(metadata.exposure, exposure);
             assert_eq!(
                 metadata.output_schema,
-                Some(json!({"type": "object", "title": name}))
+                has_output_schema.then(|| json!({"type": "object", "title": name}))
             );
-            assert!(metadata.supports_parallel_tool_calls);
+            assert_eq!(metadata.supports_parallel_tool_calls, supports_parallel);
             assert!(metadata.waits_for_runtime_cancellation);
         }
     }
