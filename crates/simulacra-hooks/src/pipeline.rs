@@ -105,14 +105,12 @@ impl HookPipeline {
         operation: Operation,
         context: &str,
     ) -> Result<(Verdict, String, Option<String>), HookError> {
+        // Bound before the chain is looked up, in every runner, so a host's
+        // meter provider is captured on the first run even of an empty chain.
+        let meters = HookMeters::get();
         let mut current_context = context.to_string();
         for hook in self.hooks(operation) {
-            count(
-                &HookMeters::get().invocations,
-                hook.name(),
-                Phase::Before,
-                operation,
-            );
+            count(&meters.invocations, hook.name(), Phase::Before, operation);
             let answer = hook.invoke(Phase::Before, operation, &current_context);
             if let Some(deny) = before_step(hook.as_ref(), operation, answer, &mut current_context)?
             {
@@ -129,14 +127,10 @@ impl HookPipeline {
         operation: Operation,
         context: &str,
     ) -> Result<(Verdict, String, Option<String>), HookError> {
+        let meters = HookMeters::get();
         let mut current_context = context.to_string();
         for hook in self.hooks(operation) {
-            count(
-                &HookMeters::get().invocations,
-                hook.name(),
-                Phase::Before,
-                operation,
-            );
+            count(&meters.invocations, hook.name(), Phase::Before, operation);
             let answer = hook
                 .invoke_async(Phase::Before, operation, &current_context)
                 .await;
@@ -157,14 +151,10 @@ impl HookPipeline {
         operation: Operation,
         context: &str,
     ) -> Result<(Verdict, String), HookError> {
+        let meters = HookMeters::get();
         let mut current_context = context.to_string();
         for hook in self.hooks(operation).iter().rev() {
-            count(
-                &HookMeters::get().invocations,
-                hook.name(),
-                Phase::After,
-                operation,
-            );
+            count(&meters.invocations, hook.name(), Phase::After, operation);
             let answer = hook.invoke(Phase::After, operation, &current_context);
             after_step(hook.as_ref(), operation, answer, &mut current_context)?;
         }
@@ -177,14 +167,10 @@ impl HookPipeline {
         operation: Operation,
         context: &str,
     ) -> Result<(Verdict, String), HookError> {
+        let meters = HookMeters::get();
         let mut current_context = context.to_string();
         for hook in self.hooks(operation).iter().rev() {
-            count(
-                &HookMeters::get().invocations,
-                hook.name(),
-                Phase::After,
-                operation,
-            );
+            count(&meters.invocations, hook.name(), Phase::After, operation);
             let answer = hook
                 .invoke_async(Phase::After, operation, &current_context)
                 .await;
