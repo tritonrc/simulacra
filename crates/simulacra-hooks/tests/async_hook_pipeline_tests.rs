@@ -7,7 +7,10 @@ use simulacra_hooks::{HookError, HookModule, HookPipeline, Operation, Phase, Ver
 use tokio::sync::oneshot;
 
 #[derive(Default)]
-struct SyncHook(Mutex<Vec<(Phase, Operation, String)>>);
+struct SyncHook {
+    calls: Mutex<Vec<(Phase, Operation, String)>>,
+    timeout_ms: Option<u64>,
+}
 
 impl HookModule for SyncHook {
     fn name(&self) -> &str {
@@ -15,8 +18,14 @@ impl HookModule for SyncHook {
     }
 
     fn invoke(&self, phase: Phase, op: Operation, context: &str) -> Result<Verdict, HookError> {
-        self.0.lock().unwrap().push((phase, op, context.into()));
-        Ok(Verdict::Continue(Some(format!("{phase}/{op}/{context}"))))
+        self.calls.lock().unwrap().push((phase, op, context.into()));
+        match self.timeout_ms {
+            Some(timeout_ms) => Err(HookError::Timeout {
+                hook: "backend".into(),
+                timeout_ms,
+            }),
+            None => Ok(Verdict::Continue(Some(format!("{phase}/{op}/{context}")))),
+        }
     }
 }
 
@@ -34,7 +43,35 @@ fn default_async_invoke_is_ready_and_delegates_to_sync_once() {
 
     assert_eq!(actual.unwrap(), expected);
     assert_eq!(
-        *hook.0.lock().unwrap(),
+        *hook.calls.lock().unwrap(),
+        [(input.0, input.1, input.2.into())]
+    );
+}
+
+#[test]
+fn default_async_invoke_preserves_sync_error_and_delegates_once() {
+    let hook = SyncHook {
+        timeout_ms: Some(47),
+        ..SyncHook::default()
+    };
+    let input = (Phase::After, Operation::ToolCall, "timeout context");
+    let mut call = hook.invoke_async(input.0, input.1, input.2);
+    let Poll::Ready(actual) = call.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
+        panic!("default async invocation must be ready");
+    };
+
+    let error = actual.unwrap_err();
+    let HookError::Timeout {
+        hook: timed_out_hook,
+        timeout_ms,
+    } = error
+    else {
+        panic!("expected Timeout, got {error:?}");
+    };
+    assert_eq!(timed_out_hook, "backend");
+    assert_eq!(timeout_ms, 47);
+    assert_eq!(
+        *hook.calls.lock().unwrap(),
         [(input.0, input.1, input.2.into())]
     );
 }

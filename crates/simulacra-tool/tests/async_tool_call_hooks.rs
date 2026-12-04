@@ -300,7 +300,7 @@ async fn awaiting_kill_in_either_phase_becomes_execution_failed() {
     for phase in [Phase::Before, Phase::After] {
         let calls = Calls::default();
         let (hook, release) = gated(&calls, "policy", phase, |_| {
-            Ok(Verdict::Kill("terminal policy".into()))
+            Ok(Verdict::Kill("execution stopped".into()))
         });
         let registry = registry(&calls, false, vec![hook]);
         let token = CapabilityToken::default();
@@ -308,8 +308,14 @@ async fn awaiting_kill_in_either_phase_becomes_execution_failed() {
         assert_waiting(call.as_mut(), &calls, phase == Phase::After);
         release.send(()).unwrap();
 
-        assert!(matches!(call.await, Err(ToolError::ExecutionFailed(reason))
-                if reason.contains("policy") && reason.contains("terminal policy")));
+        let error = call.await.unwrap_err();
+        let ToolError::ExecutionFailed(reason) = error else {
+            panic!("expected ExecutionFailed for a {phase} kill, got {error:?}");
+        };
+        assert_eq!(
+            reason, "hook error: hook 'policy' killed agent: execution stopped",
+            "{phase} kill"
+        );
         assert_eq!(
             calls
                 .lock()
