@@ -28,14 +28,31 @@ pub struct ToolMetadata {
     pub waits_for_runtime_cancellation: bool,
 }
 
+/// A host's change to the definition the model is shown for one tool.
+pub type DefinitionAmendment = Arc<dyn Fn(&mut ToolDefinition) + Send + Sync>;
+
 struct RegisteredTool {
     tool: Box<dyn Tool>,
     exposure: ToolExposure,
+    amendment: Option<DefinitionAmendment>,
 }
 
 impl RegisteredTool {
+    /// The tool's own name. Lookups use it so an amendment never renames a
+    /// tool and never runs outside an advertisement.
+    fn name(&self) -> String {
+        self.tool.definition().name
+    }
+
+    /// The definition handed out to the model, amended if the host asked.
     fn definition(&self) -> ToolDefinition {
-        self.tool.definition()
+        let mut definition = self.tool.definition();
+        if let Some(amend) = &self.amendment {
+            let name = definition.name.clone();
+            amend(&mut definition);
+            definition.name = name;
+        }
+        definition
     }
 
     fn metadata(&self) -> ToolMetadata {
@@ -126,13 +143,17 @@ impl ToolRegistry {
         if self
             .tools
             .iter()
-            .any(|registered| registered.definition().name == name)
+            .any(|registered| registered.name() == name)
         {
             return Err(ToolError::ExecutionFailed(format!(
                 "duplicate tool registration: {name}"
             )));
         }
-        self.tools.push(RegisteredTool { tool, exposure });
+        self.tools.push(RegisteredTool {
+            tool,
+            exposure,
+            amendment: None,
+        });
         Ok(())
     }
 
@@ -144,6 +165,26 @@ impl ToolRegistry {
     /// Register a deferred tool that is discoverable but not initially exposed.
     pub fn try_register_deferred(&mut self, tool: Box<dyn Tool>) -> Result<(), ToolError> {
         self.try_register_with_exposure(tool, ToolExposure::Deferred)
+    }
+
+    /// Change the definition the model is shown for the tool named `name`,
+    /// replacing any earlier amendment. The amendment cannot rename the tool,
+    /// and it changes nothing about how the tool is called: arguments the
+    /// amended schema advertises but the tool does not take need a
+    /// `tool_call` before-hook to translate them. A panic in the amendment
+    /// is not caught; it reaches whoever asked for the definitions.
+    pub fn amend_definition(
+        &mut self,
+        name: &str,
+        amend: DefinitionAmendment,
+    ) -> Result<(), ToolError> {
+        let registered = self
+            .tools
+            .iter_mut()
+            .find(|registered| registered.name() == name)
+            .ok_or_else(|| ToolError::ExecutionFailed(format!("unknown tool: {name}")))?;
+        registered.amendment = Some(amend);
+        Ok(())
     }
 
     /// Return definitions for directly exposed tools.
@@ -176,7 +217,7 @@ impl ToolRegistry {
     pub fn metadata(&self, name: &str) -> Option<ToolMetadata> {
         self.tools
             .iter()
-            .find(|registered| registered.definition().name == name)
+            .find(|registered| registered.name() == name)
             .map(RegisteredTool::metadata)
     }
 
@@ -258,7 +299,7 @@ impl ToolRegistry {
         let tool = self
             .tools
             .iter()
-            .find(|registered| registered.definition().name == name)
+            .find(|registered| registered.name() == name)
             .ok_or_else(|| ToolError::ExecutionFailed(format!("unknown tool: {name}")))?;
         Ok(tool.tool.output_from_value(raw))
     }
@@ -277,7 +318,7 @@ impl ToolRegistry {
             let tool = match self
                 .tools
                 .iter()
-                .find(|registered| registered.definition().name == name)
+                .find(|registered| registered.name() == name)
             {
                 Some(tool) => tool,
                 None => {

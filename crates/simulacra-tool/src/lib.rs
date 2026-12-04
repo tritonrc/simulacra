@@ -19,7 +19,7 @@ pub use file_presenter::{
 pub use memory::{
     MemoryReadChunkTool, MemoryToolHandles, SemanticSearchTool, register_memory_tools,
 };
-pub use registry::{ToolExposure, ToolMetadata, ToolRegistry};
+pub use registry::{DefinitionAmendment, ToolExposure, ToolMetadata, ToolRegistry};
 #[cfg(feature = "sandbox")]
 pub use sandbox_tools::{
     file_tools, register_builtins, register_builtins_with_presenter, register_exec_tools,
