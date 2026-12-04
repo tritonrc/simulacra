@@ -169,9 +169,10 @@ impl ToolRegistry {
 
     /// Change the definition the model is shown for the tool named `name`,
     /// replacing any earlier amendment. The amendment cannot rename the tool,
-    /// and it changes nothing about how the tool is called: arguments that
-    /// follow the amended schema need a `tool_call` before-hook to translate
-    /// them.
+    /// and it changes nothing about how the tool is called: arguments the
+    /// amended schema advertises but the tool does not take need a
+    /// `tool_call` before-hook to translate them. A panic in the amendment
+    /// is not caught; it reaches whoever asked for the definitions.
     pub fn amend_definition(
         &mut self,
         name: &str,

@@ -66,10 +66,13 @@ not reach:
   registry after the host's child registrar has run, so the host cannot name
   it from there. A host whose children may spawn and who needs the amendment
   there is out of scope.
-- `/proc/tools`. Its files are a snapshot of the registry's definitions taken
-  when bootstrap populates the tool catalog; an amendment made before that
-  appears in it, one made after does not, and the snapshot does not follow
-  later changes.
+- `/proc/tools`. Its files are a snapshot of `definitions()` (the directly
+  exposed tools) taken when bootstrap populates the tool catalog; for a tool
+  in that snapshot, an amendment made before that appears in it, one made
+  after does not, and the snapshot does not follow later changes.
+
+The registry does not catch a panic in `amend`: it reaches whoever asked for
+the definitions, and the amendment stays installed.
 
 This spec changes what the model is shown. Replacing a host's whole wrapper
 also needs the wrapper's other jobs moved, such as awaited lookups and
