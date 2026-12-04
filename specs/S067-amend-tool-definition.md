@@ -1,6 +1,6 @@
 # S067 — A Host May Amend a Registered Tool's Definition
 
-**Status:** Draft
+**Status:** Active
 **Crates involved:** `simulacra-tool`
 
 ## Dependencies
