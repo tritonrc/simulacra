@@ -24,7 +24,7 @@ impl ToolExecutionResult {
         }
     }
 
-    fn cancelled() -> Self {
+    pub(super) fn cancelled() -> Self {
         Self {
             content: "cancelled by user".into(),
             is_error: true,
@@ -100,9 +100,18 @@ impl ToolCallRuntime {
         let tools = Arc::clone(&self.tools);
         let capability = self.capability.clone();
         let agent_name = self.agent_name.clone();
+        let cancellation = self.cancellation.clone();
         let span = tracing::Span::current();
         tokio::spawn(
             async move {
+                // A task can first run after the signal, on another worker;
+                // admission is decided here, before any hook or the tool.
+                if cancellation
+                    .as_ref()
+                    .is_some_and(crate::CancellationToken::is_cancelled)
+                {
+                    return ToolExecutionResult::cancelled();
+                }
                 let (content, is_error, provider_content) =
                     execute_tool_live(tools.as_ref(), &call, &capability, &agent_name).await;
                 ToolExecutionResult::new(content, is_error, provider_content)
