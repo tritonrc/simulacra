@@ -107,12 +107,13 @@ pub enum SignalAt {
     Never,
     /// Once the provider's reply is accepted, before any call is dispatched.
     AfterLlm,
-    /// From inside the named tool's `tool_call` before-hook.
-    BeforeTool(&'static str),
+    /// From whichever tool's `tool_call` before-hook runs first.
+    FirstBeforeAny,
 }
 
 pub struct HookProbe {
     before: Mutex<HashMap<String, usize>>,
+    first: Mutex<Option<String>>,
     signal_at: SignalAt,
     token: Option<CancellationToken>,
 }
@@ -120,6 +121,11 @@ pub struct HookProbe {
 impl HookProbe {
     pub fn before_count(&self, tool: &str) -> usize {
         self.before.lock().unwrap().get(tool).copied().unwrap_or(0)
+    }
+
+    /// The tool whose before-hook ran first.
+    pub fn first_before(&self) -> Option<String> {
+        self.first.lock().unwrap().clone()
     }
 
     fn signal(&self) {
@@ -140,8 +146,12 @@ impl HookModule for HookProbe {
             (Operation::ToolCall, Phase::Before, _) => {
                 let context: serde_json::Value = serde_json::from_str(context).unwrap();
                 let tool = context["tool"].as_str().unwrap().to_owned();
-                if matches!(&self.signal_at, SignalAt::BeforeTool(name) if *name == tool) {
-                    self.signal();
+                if matches!(self.signal_at, SignalAt::FirstBeforeAny) {
+                    let mut first = self.first.lock().unwrap();
+                    if first.is_none() {
+                        *first = Some(tool.clone());
+                        self.signal();
+                    }
                 }
                 *self.before.lock().unwrap().entry(tool).or_default() += 1;
             }
@@ -233,6 +243,7 @@ pub fn rig(
 ) -> Rig {
     let hooks = Arc::new(HookProbe {
         before: Mutex::default(),
+        first: Mutex::default(),
         signal_at,
         token: token.clone(),
     });
@@ -340,6 +351,10 @@ pub fn assert_cancelled(results: &[Message], journal: &InMemoryJournalStorage, i
         assert_eq!(message.tool_call_id.as_deref(), Some(*id));
         assert_eq!(message.content, "ERROR: cancelled by user");
     }
+    assert_journal_cancelled(journal, ids);
+}
+
+pub fn assert_journal_cancelled(journal: &InMemoryJournalStorage, ids: &[&str]) {
     let entries = journal.read_all(&AgentId(AGENT.into())).unwrap();
     for id in ids {
         let journalled: Vec<(String, bool)> = entries
