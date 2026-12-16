@@ -38,3 +38,4 @@
 | [S065](S065-anthropic-prompt-caching.md) | Anthropic Automatic Prompt Caching | Active — implemented | `simulacra-provider` |
 | [S066](S066-async-tool-call-hooks.md) | A Rust Hook May Await on a Tool Call | Active | `simulacra-hooks`, `simulacra-tool` |
 | [S067](S067-amend-tool-definition.md) | A Host May Amend a Registered Tool's Definition | Active | `simulacra-tool` |
+| [S068](S068-cancelled-loop-starts-no-tool.md) | A Cancelled Loop Starts No Tool Call | Active | `simulacra-runtime` |
