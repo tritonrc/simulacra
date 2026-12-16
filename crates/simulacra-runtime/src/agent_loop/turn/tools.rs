@@ -62,7 +62,10 @@ impl AgentLoop {
                         cancelled: false,
                         provider_content: Vec::new(),
                     },
-                    ToolApprovalDecision::Cancelled => ToolExecutionResult::cancelled(),
+                    ToolApprovalDecision::Cancelled => {
+                        self.emit_tool_start(tc);
+                        ToolExecutionResult::cancelled()
+                    }
                 },
             };
             if was_replayed {
@@ -114,6 +117,11 @@ impl AgentLoop {
             } else {
                 hitl.recv_approval().await
             };
+            // An answer that lands with the signal is not a decision on a live
+            // call: the cancellation poll can lose the race to it.
+            if self.is_cancelled() {
+                return Ok(ToolApprovalDecision::Cancelled);
+            }
             let Some(response) = next_response else {
                 return Err(RuntimeError::Session(
                     "tool approval response channel closed".into(),
