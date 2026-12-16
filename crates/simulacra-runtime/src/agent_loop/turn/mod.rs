@@ -27,6 +27,7 @@ pub(super) enum ProviderCallOutcome {
 pub(super) enum ToolApprovalDecision {
     Approved,
     Denied(String),
+    Cancelled,
 }
 
 /// Tool calls are only safe to dispatch when the turn genuinely ended in

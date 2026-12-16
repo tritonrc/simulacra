@@ -62,6 +62,7 @@ impl AgentLoop {
                         cancelled: false,
                         provider_content: Vec::new(),
                     },
+                    ToolApprovalDecision::Cancelled => ToolExecutionResult::cancelled(),
                 },
             };
             if was_replayed {
@@ -88,6 +89,9 @@ impl AgentLoop {
         if !hitl.require_tool_approval() || tc.name == REQUEST_INPUT_TOOL_NAME {
             return Ok(ToolApprovalDecision::Approved);
         }
+        if self.is_cancelled() {
+            return Ok(ToolApprovalDecision::Cancelled);
+        }
 
         self.sink.emit(ActivityEvent::ToolApprovalRequired {
             tool_call_id: tc.id.clone(),
@@ -98,13 +102,13 @@ impl AgentLoop {
 
         loop {
             if self.is_cancelled() {
-                return Ok(ToolApprovalDecision::Denied("cancelled by user".into()));
+                return Ok(ToolApprovalDecision::Cancelled);
             }
             let next_response = if let Some(cancellation) = self.cancellation.clone() {
                 tokio::select! {
                     response = hitl.recv_approval() => response,
                     () = wait_for_cancellation(cancellation) => {
-                        return Ok(ToolApprovalDecision::Denied("cancelled by user".into()));
+                        return Ok(ToolApprovalDecision::Cancelled);
                     }
                 }
             } else {

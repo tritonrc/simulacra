@@ -30,9 +30,8 @@ does once it runs, finds the token unsignalled. That check comes before the call
 a cancelled call. An admitted call is in flight: when the token is signalled it is aborted,
 or awaited if its tool's metadata says it waits for runtime cancellation, exactly as today.
 
-- The dispatcher also checks the token before spawning each call's task, serial or
-  parallel, and does not spawn a call when it is signalled. Each call of a parallel batch is
-  admitted on its own, so a signal between two spawns keeps every later call out.
+- Each call of a batch, serial or parallel, is admitted on its own, so a signal between two
+  calls keeps every later call out, whenever its task happens to run.
 - **Approval.** Before asking for approval, a call whose token is signalled is answered as
   cancelled and no approval is requested. A signal while a call waits for approval answers
   it as cancelled, not as a denial. A genuine denial is unchanged.
