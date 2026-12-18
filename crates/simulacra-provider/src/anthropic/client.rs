@@ -12,6 +12,7 @@ use simulacra_types::{
 };
 use tracing::Instrument;
 
+use super::edited_history;
 use super::endpoint;
 use super::output_cap;
 use super::stream_error::{self, read_error};
@@ -251,6 +252,7 @@ pub struct AnthropicProvider {
     http: Box<dyn HttpClient>,
     max_output_tokens: u32,
     prompt_caching: bool,
+    history_edits: bool,
     base_url: Option<String>,
 }
 
@@ -263,6 +265,7 @@ impl AnthropicProvider {
             http: Box::new(ReqwestClient::new()),
             max_output_tokens: output_cap::DEFAULT_MAX_OUTPUT_TOKENS,
             prompt_caching: false,
+            history_edits: false,
             base_url: None,
         }
     }
@@ -287,6 +290,21 @@ impl AnthropicProvider {
         self.prompt_caching
     }
 
+    /// Declare that the host edits earlier messages between calls, as a
+    /// context strategy that masks old tool results does. Such an edit
+    /// invalidates the thinking blocks after it, and a model that enforces
+    /// this rejects the request; with this on, Anthropic drops those blocks
+    /// and answers (S069).
+    pub fn with_history_edits(mut self) -> Self {
+        self.history_edits = true;
+        self
+    }
+
+    /// Whether the host declared that it edits earlier messages.
+    pub fn history_edits(&self) -> bool {
+        self.history_edits
+    }
+
     fn request<'a>(
         &'a self,
         messages: &'a [Message],
@@ -299,7 +317,22 @@ impl AnthropicProvider {
         } else {
             request.cache_breakpoints.clear();
         }
+        if self.history_edits {
+            request.thinking = Some(edited_history::DROP_INVALIDATED_THINKING);
+        }
         request
+    }
+
+    fn headers(&self) -> Vec<(String, String)> {
+        let mut headers = vec![
+            ("x-api-key".to_owned(), self.api_key.clone()),
+            ("anthropic-version".to_owned(), ANTHROPIC_VERSION.to_owned()),
+            ("content-type".to_owned(), "application/json".to_owned()),
+        ];
+        if self.history_edits {
+            headers.push(("anthropic-beta".to_owned(), edited_history::BETA.to_owned()));
+        }
+        headers
     }
 
     /// Create a provider with a custom HTTP client (for testing).
@@ -318,6 +351,7 @@ impl AnthropicProvider {
             http,
             max_output_tokens: output_cap::DEFAULT_MAX_OUTPUT_TOKENS,
             prompt_caching: false,
+            history_edits: false,
             base_url: None,
         }
     }
@@ -444,6 +478,7 @@ impl<'a> AnthropicSseAccumulator<'a> {
     fn process_message_start(&mut self, event: &serde_json::Value) {
         if let Some(msg) = event.get("message") {
             self.response_id = msg.get("id").and_then(|v| v.as_str()).map(String::from);
+            edited_history::record_dropped_thinking(msg.get("input_transformations"), &self.model);
             if let Some(usage) = msg.get("usage") {
                 let input_tokens = usage
                     .get("input_tokens")
@@ -842,11 +877,7 @@ impl AnthropicProvider {
             }
         };
 
-        let headers = vec![
-            ("x-api-key".to_owned(), self.api_key.clone()),
-            ("anthropic-version".to_owned(), ANTHROPIC_VERSION.to_owned()),
-            ("content-type".to_owned(), "application/json".to_owned()),
-        ];
+        let headers = self.headers();
 
         let http = &*self.http;
         let model = self.model.clone();
@@ -938,6 +969,10 @@ impl AnthropicProvider {
                             &[&api_key],
                         ))
                     })?;
+                edited_history::record_dropped_thinking(
+                    Some(&api_resp.input_transformations),
+                    &model,
+                );
                 api_types::into_provider_response(api_resp)
             };
 
@@ -1064,11 +1099,7 @@ impl StreamingProvider for AnthropicProvider {
             }
         };
 
-        let headers = vec![
-            ("x-api-key".to_owned(), self.api_key.clone()),
-            ("anthropic-version".to_owned(), ANTHROPIC_VERSION.to_owned()),
-            ("content-type".to_owned(), "application/json".to_owned()),
-        ];
+        let headers = self.headers();
 
         let http = &*self.http;
         let model = self.model.clone();
@@ -1150,6 +1181,10 @@ impl StreamingProvider for AnthropicProvider {
                             &[&api_key],
                         ))
                     })?;
+                edited_history::record_dropped_thinking(
+                    Some(&api_resp.input_transformations),
+                    &model,
+                );
                 api_types::into_provider_response(api_resp)
             };
 

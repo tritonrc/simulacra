@@ -3,6 +3,7 @@
 mod api_types;
 mod cache_breakpoints;
 mod client;
+mod edited_history;
 mod endpoint;
 mod output_cap;
 mod stream_error;
@@ -10,6 +11,8 @@ mod stream_error;
 pub use cache_breakpoints::cache_breakpoint_before;
 pub use client::AnthropicProvider;
 
+#[cfg(test)]
+mod edited_history_tests;
 #[cfg(test)]
 mod endpoint_tests;
 #[cfg(test)]
