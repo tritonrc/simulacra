@@ -19,10 +19,10 @@ use tracing_subscriber::{Layer, Registry};
 use super::AnthropicProvider;
 use super::client::{HttpClient, HttpResponse};
 
-const MODEL: &str = "claude-sonnet-4-20250514";
-const FORCED_TOOL: &str = "get_weather";
+pub(super) const MODEL: &str = "claude-sonnet-4-20250514";
+pub(super) const FORCED_TOOL: &str = "get_weather";
 
-const TOOL_REPLY: &[u8] = br#"{
+pub(super) const TOOL_REPLY: &[u8] = br#"{
     "id": "msg_weather",
     "type": "message",
     "role": "assistant",
@@ -37,7 +37,7 @@ const TOOL_REPLY: &[u8] = br#"{
     "usage": {"input_tokens": 37, "output_tokens": 8}
 }"#;
 
-const STREAM_REPLY: &[u8] = br#"event: message_start
+pub(super) const STREAM_REPLY: &[u8] = br#"event: message_start
 data: {"type":"message_start","message":{"id":"msg_stream","type":"message","role":"assistant","model":"claude-sonnet-4-20250514","content":[],"stop_reason":null,"usage":{"input_tokens":37,"output_tokens":0}}}
 
 event: content_block_start
@@ -57,20 +57,20 @@ data: {"type":"message_stop"}
 
 "#;
 
-type Headers = Vec<(String, String)>;
+pub(super) type Headers = Vec<(String, String)>;
 
 #[derive(Clone, Default)]
-struct Requests {
+pub(super) struct Requests {
     bodies: Arc<Mutex<Vec<Value>>>,
     headers: Arc<Mutex<Vec<Headers>>>,
 }
 
 impl Requests {
-    fn take_bodies(&self) -> Vec<Value> {
+    pub(super) fn take_bodies(&self) -> Vec<Value> {
         std::mem::take(&mut *self.bodies.lock().unwrap())
     }
 
-    fn take_headers(&self) -> Vec<Headers> {
+    pub(super) fn take_headers(&self) -> Vec<Headers> {
         std::mem::take(&mut *self.headers.lock().unwrap())
     }
 }
@@ -102,7 +102,7 @@ impl HttpClient for RecordingHttpClient {
     }
 }
 
-fn fixture(
+pub(super) fn fixture(
     status: u16,
     content_type: &'static str,
     reply: &'static [u8],
@@ -124,7 +124,7 @@ fn tool_reply_fixture() -> (AnthropicProvider, Requests) {
     fixture(200, "application/json", TOOL_REPLY)
 }
 
-fn messages() -> [Message; 1] {
+pub(super) fn messages() -> [Message; 1] {
     [Message {
         role: Role::User,
         content: "What is the weather in Denver?".into(),
@@ -134,7 +134,7 @@ fn messages() -> [Message; 1] {
     }]
 }
 
-fn tools() -> [ToolDefinition; 2] {
+pub(super) fn tools() -> [ToolDefinition; 2] {
     ["get_time", FORCED_TOOL].map(|name| ToolDefinition {
         name: name.into(),
         description: format!("Call {name} for a city"),
@@ -146,7 +146,7 @@ fn tools() -> [ToolDefinition; 2] {
     })
 }
 
-fn budget(limit: u64, used: u64) -> ResourceBudget {
+pub(super) fn budget(limit: u64, used: u64) -> ResourceBudget {
     let mut budget = ResourceBudget::new(limit, 0, Decimal::ZERO, 0);
     budget.used_tokens = used;
     budget
@@ -226,7 +226,7 @@ async fn chat_omits_tool_choice_when_tools_are_available() {
     assert!(body.get("tool_choice").is_none());
 }
 
-struct IgnoreEvents;
+pub(super) struct IgnoreEvents;
 
 impl ProviderStreamSink for IgnoreEvents {
     fn emit(&self, _event: ProviderStreamEvent) {}

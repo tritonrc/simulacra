@@ -19,6 +19,9 @@ pub(crate) struct ApiRequest<'a> {
     /// cacheable block. A later call may read that prefix back (see S065).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_control: Option<CacheControl>,
+    /// Set when the host edits earlier messages between calls (see S069).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<super::edited_history::DropInvalidatedThinking>,
     /// Indexes into `messages` that end a host-marked cacheable prefix.
     #[serde(skip)]
     pub cache_breakpoints: Vec<usize>,
@@ -120,6 +123,10 @@ pub(crate) struct ApiResponse {
     pub model: String,
     pub stop_reason: Option<String>,
     pub usage: ApiUsage,
+    /// What Anthropic changed in the request's history before answering.
+    /// Read leniently: it is telemetry, and must not fail a good reply.
+    #[serde(default)]
+    pub input_transformations: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -452,6 +459,7 @@ pub(crate) fn build_request_parts<'a>(
         system: system_text,
         tools: api_tools,
         tool_choice: None,
+        thinking: None,
         cache_control: None,
         cache_breakpoints,
     }
