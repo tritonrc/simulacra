@@ -196,6 +196,7 @@ fn configured_native_child_builds_its_own_stable_skill_mcp_catalog_without_conne
         journal: Arc::new(InMemoryJournalStorage::new()),
         activity_sink: Arc::new(NoopActivitySink),
         parent_capability: CapabilityToken {
+            paths_read: vec![PathPattern("/skills/**".into())],
             mcp_tools: vec!["mcp:github:*".into()],
             skill_patterns: vec!["skill:repo-work".into()],
             ..Default::default()

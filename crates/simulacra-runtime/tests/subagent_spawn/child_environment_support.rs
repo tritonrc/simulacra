@@ -161,6 +161,7 @@ fn child_env_harness_with_config(
 ) -> ChildCellIdentityHarness {
     // The parent may use any skill, so a placement can narrow its children.
     let capability = CapabilityToken {
+        paths_read: vec![PathPattern("/workspace/**".into()), PathPattern("/skills/**".into())],
         skill_patterns: vec!["skill:*".into()],
         ..child_cell_identity_capability()
     };

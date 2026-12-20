@@ -596,7 +596,9 @@ S060 supersedes these earlier clauses:
   which of its skills a child may discover, and the capability still decides
   which it may use. An empty host list means no skills; no host list means the
   placement's. A listed name that is not discovered still fails the spawn.
-  Loaded parent skill bodies are not copied. All discovery,
+  S073 also limits the native child's model-facing catalog to bodies
+  the child's file grants allow it to read. Loaded parent skill bodies
+  are not copied. All discovery,
   progressive-disclosure, invocation, metadata budget, and call-site capability
   rules remain. ACP skill delivery is opaque.
 - **S018:** replace the complete old `spawn_agent` argument schema,

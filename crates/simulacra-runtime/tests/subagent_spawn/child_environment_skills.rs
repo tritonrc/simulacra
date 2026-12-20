@@ -28,7 +28,6 @@ model = "child-model"
 skills = [{listed}]
 
 [child_placements.workspace.capabilities]
-paths_read = ["/workspace/**"]
 paths_write = ["/workspace/**"]
 {capability_line}
 "#
@@ -40,11 +39,18 @@ paths_write = ["/workspace/**"]
         let vfs = child_env_vfs_with_marker("shelf");
         vfs.mkdir("/skills").expect("skills root should be created");
         for name in names {
-            vfs.mkdir(&format!("/skills/{name}"))
+            let disabled = *name == "manual";
+            let dir = if *name == "zulu" {
+                vfs.mkdir("/skills/group").unwrap();
+                "group/other"
+            } else {
+                *name
+            };
+            vfs.mkdir(&format!("/skills/{dir}"))
                 .expect("skill directory should be created");
             vfs.write(
-                &format!("/skills/{name}/SKILL.md"),
-                format!("---\nname: {name}\ndescription: The {name} skill.\n---\n\nBody of {name}.\n")
+                &format!("/skills/{dir}/SKILL.md"),
+                format!("---\nname: {name}\ndescription: The {name} skill.\ndisable_model_invocation: {disabled}\n---\n\nBody of {name}.\n")
                     .as_bytes(),
             )
             .expect("skill should be written");
@@ -55,6 +61,7 @@ paths_write = ["/workspace/**"]
     struct SkillsRun {
         joined: serde_json::Value,
         requests: usize,
+        results: Vec<Message>,
         skill_tool_descriptions: Vec<String>,
     }
 
@@ -65,6 +72,23 @@ paths_write = ["/workspace/**"]
         capability_line: &str,
         shelf: &[&str],
         answer: Option<Vec<String>>,
+    ) -> SkillsRun {
+        run_script(
+            placement_skills,
+            &format!("paths_read = [\"/workspace/**\", \"/skills/**\"]\n{capability_line}"),
+            shelf,
+            answer,
+            child_env_read_marker,
+        )
+        .await
+    }
+
+    async fn run_script(
+        placement_skills: &[&str],
+        capability_line: &str,
+        shelf: &[&str],
+        answer: Option<Vec<String>>,
+        script: fn(usize) -> Vec<ProviderResponse>,
     ) -> SkillsRun {
         let seen: ChildEnvRequests = Arc::default();
         let tools: ChildEnvTools = Arc::default();
@@ -79,7 +103,7 @@ paths_write = ["/workspace/**"]
                 })
             })),
             child_env_vfs_with_marker("factory-shared"),
-            child_env_read_marker,
+            script,
             Arc::clone(&seen),
             Arc::clone(&tools),
         );
@@ -101,6 +125,10 @@ paths_write = ["/workspace/**"]
         SkillsRun {
             joined,
             requests,
+            results: seen.lock().unwrap().last().into_iter().flatten()
+                .filter(|message| message.role == Role::Tool)
+                .cloned()
+                .collect(),
             skill_tool_descriptions,
         }
     }
@@ -125,7 +153,14 @@ paths_write = ["/workspace/**"]
 
     #[tokio::test]
     async fn without_a_provider_skills_list_the_placements_list_still_has_to_be_discoverable() {
-        let run = run_child(&["stale"], "", &["fresh"], None).await;
+        let run = run_script(
+            &["stale"],
+            r#"paths_read = ["/workspace/**"]"#,
+            &["fresh"],
+            None,
+            child_env_read_marker,
+        )
+        .await;
 
         assert_eq!(run.joined["status"], "failed", "got {}", run.joined);
         let message = run.joined["message"].as_str().unwrap_or_default();
@@ -165,5 +200,61 @@ paths_write = ["/workspace/**"]
         let offered = &run.skill_tool_descriptions[0];
         assert!(offered.contains("- allowed: The allowed skill."), "got {offered}");
         assert!(!offered.contains("denied"), "got {offered}");
+    }
+
+    #[tokio::test]
+    async fn s073_workspace_only_child_can_read_marker_without_skill_tool() {
+        let run = run_script(
+            &["fresh"],
+            r#"paths_read = ["/workspace/**"]"#,
+            &["fresh"],
+            None,
+            child_env_read_marker,
+        )
+        .await;
+        assert_eq!(run.joined["status"], "completed", "{}", run.joined);
+        assert!(run.results[0].content.contains("shelf"));
+        assert!(run.skill_tool_descriptions.is_empty(), "{:?}", run.skill_tool_descriptions);
+    }
+
+    #[tokio::test]
+    async fn s073_partial_reads_filter_host_shelf_in_order() {
+        check_partial_reads(true).await;
+    }
+
+    #[tokio::test]
+    async fn s073_partial_reads_filter_placement_shelf_in_order() {
+        check_partial_reads(false).await;
+    }
+
+    async fn check_partial_reads(host: bool) {
+        let listed = ["zulu", "hidden", "denied", "manual", "alpha"];
+        let run = run_script(
+            if host { &["stale"] } else { &listed },
+            r#"paths_read = ["/skills/group/other/SKILL.md", "/skills/hidden/notes", "/skills/denied/**", "/skills/manual/**", "/skills/alpha/**"]
+skill_patterns = ["skill:zulu", "skill:hidden", "skill:manual", "skill:alpha"]"#,
+            &listed,
+            host.then(|| listed.iter().map(|name| name.to_string()).collect()),
+            |_| {
+                let mut script = child_env_call_then_finish("Skill", serde_json::json!({"command": "zulu"}));
+                script[1].message.tool_calls.push(ToolCallMessage {
+                    id: "guess".into(),
+                    name: "Skill".into(),
+                    arguments: serde_json::json!({"command": "hidden"}),
+                });
+                script
+            },
+        )
+        .await;
+        assert_eq!(run.joined["status"], "completed", "{}", run.joined);
+        let offered = &run.skill_tool_descriptions[0];
+        assert!(offered.find("- zulu:").unwrap() < offered.find("- alpha:").unwrap());
+        let result = |id: &str| {
+            &run.results.iter().find(|msg| msg.tool_call_id.as_deref() == Some(id))
+                .expect("child should receive the tool result").content
+        };
+        assert!(result("call-Skill").contains("Body of zulu."), "{:?}", run.results);
+        assert!(!result("guess").contains("Body of hidden."));
+        assert!(!offered.contains("denied") && !offered.contains("hidden") && !offered.contains("manual"), "{offered}");
     }
 }
