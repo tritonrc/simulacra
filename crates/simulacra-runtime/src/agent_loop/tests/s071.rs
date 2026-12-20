@@ -25,9 +25,9 @@ type Reply<'a> = std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<ProviderResponse, ProviderError>> + Send + 'a>,
 >;
 
-struct Stream {
-    scripted: CapturingSequencedProvider,
-    cancel: Option<crate::CancellationToken>,
+pub(super) struct Stream {
+    pub(super) scripted: CapturingSequencedProvider,
+    pub(super) cancel: Option<crate::CancellationToken>,
 }
 
 impl Provider for Stream {

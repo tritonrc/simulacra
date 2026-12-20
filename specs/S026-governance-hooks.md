@@ -175,6 +175,13 @@ Each operation type passes a JSON context. Content varies by phase:
 - Before: `{"model": "claude-sonnet-4-6", "message_count": 12}`
 - After: `{"agent_id": "researcher-1", "request_complete": true, "request_model": "claude-sonnet-4-6", "model": "claude-sonnet-4-6", "content": "...", "tool_calls": [...], "finish_reason": "end_turn", "usage": {"input_tokens": 100, "output_tokens": 50, "cache_read_input_tokens": 0, "cache_write_input_tokens": 0}}`
 
+A modified `Continue` context may supply a one-request `request_hint` before
+the call or `deny_tool_calls` by ID and reason after it, as specified in
+[S072](S072-llm-hook-feedback.md). The loop adds no prompt messages to the
+hook input. The hint is excluded from the message count and the history
+comparison. A denied tool call returns a tool error before execution.
+An after-phase `Deny` still only warns.
+
 `request_complete` ([S071](S071-request-completeness.md)) is true only
 when the loop passed its complete pre-compaction message sequence to a live
 provider for this reply. A replaced observation, a dropped message and a

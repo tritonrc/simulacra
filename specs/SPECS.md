@@ -42,3 +42,4 @@
 | [S069](S069-anthropic-edited-history.md) | Anthropic Requests From a Host That Edits History | Active — implemented | `simulacra-provider` |
 | [S070](S070-native-child-context.md) | Native child context follows the token budget | Active | `simulacra-runtime` |
 | [S071](S071-request-completeness.md) | Report request completeness to model after-hooks | Active | `simulacra-runtime`, `simulacra-types` |
+| [S072](S072-llm-hook-feedback.md) | Request hints and tool call denials from LLM hooks | Active | `simulacra-hooks`, `simulacra-runtime` |

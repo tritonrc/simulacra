@@ -1,5 +1,6 @@
 use super::*;
 
+mod feedback;
 mod provider;
 mod stop;
 mod tools;
@@ -114,7 +115,7 @@ impl AgentLoop {
             self.budget.used_tokens,
             context_limit,
         );
-        let compacted = self.context_strategy.compact(messages, remaining_tokens);
+        let mut compacted = self.context_strategy.compact(messages, remaining_tokens);
         let dropped = messages.len().saturating_sub(compacted.len());
         if dropped > 0 {
             // No attributes: the agent id already embeds a conversation id, so a
@@ -129,26 +130,32 @@ impl AgentLoop {
                 "context compaction dropped messages"
             );
         }
-        let step = StepContext::new(compacted, tool_defs);
         let budget_before_operation = self.budget.clone();
 
         let llm_request = JournalEntryKind::LlmRequest {
             model: self.config.model.clone(),
-            message_count: step.messages().len(),
+            message_count: compacted.len(),
         };
         self.journal_entry(llm_request.clone())?;
         self.consume_replay_entry(&llm_request)?;
 
+        let replayed = self.has_replay_entry();
+        // Compare the history before any request-only hint is inserted.
+        let request_complete = self.pipeline.is_some() && !replayed && compacted == *messages;
         if let Some(ref pipeline) = self.pipeline {
             let before_ctx = serde_json::json!({
                 "model": &self.config.model,
-                "message_count": step.messages().len(),
+                "message_count": compacted.len(),
             })
             .to_string();
             match pipeline
                 .run_before_attributed(simulacra_hooks::verdict::Operation::Llm, &before_ctx)
             {
-                Ok((simulacra_hooks::Verdict::Continue(_), _, _)) => {}
+                Ok((simulacra_hooks::Verdict::Continue(_), context, _)) => {
+                    if !replayed {
+                        feedback::insert_hint(&mut compacted, &context)?;
+                    }
+                }
                 Ok((simulacra_hooks::Verdict::Deny(reason), _, Some(hook))) => {
                     self.journal_entry(JournalEntryKind::HookDenial {
                         hook_name: hook,
@@ -189,7 +196,6 @@ impl AgentLoop {
             }
         }
 
-        let replayed = self.has_replay_entry();
         let provider_outcome = if replayed {
             let kind = self.take_replay_entry()?;
             Ok(ProviderCallOutcome::Response {
@@ -201,6 +207,7 @@ impl AgentLoop {
                 active_turn.mark_cancelled();
                 return Ok(Self::cancelled_execution());
             }
+            let step = StepContext::new(compacted, tool_defs);
             self.call_provider(&step, &active_turn).await
         };
 
@@ -226,10 +233,11 @@ impl AgentLoop {
         // and the next request stay consistent — no orphan tool_use.
         enforce_tool_calls_require_tool_use_finish(&mut response);
 
+        let mut denials = feedback::ToolDenials::default();
         if let Some(ref pipeline) = self.pipeline {
             let after_ctx = serde_json::json!({
                 "agent_id": &self.config.agent_id.0,
-                "request_complete": !replayed && step.messages() == messages.as_slice(),
+                "request_complete": request_complete,
                 "request_model": &self.config.model,
                 "model": &response.model,
                 "content": &response.message.content,
@@ -243,7 +251,11 @@ impl AgentLoop {
                 },
             })
             .to_string();
-            match pipeline.run_after(simulacra_hooks::verdict::Operation::Llm, &after_ctx) {
+            match pipeline.run_after_observed(
+                simulacra_hooks::Operation::Llm,
+                &after_ctx,
+                |hook, context| denials.observe(hook, context, &response.message.tool_calls),
+            ) {
                 Ok(_) => {}
                 Err(simulacra_hooks::HookError::Killed { hook, reason }) => {
                     self.journal_entry(JournalEntryKind::HookKill {
@@ -315,6 +327,11 @@ impl AgentLoop {
             meters.budget_turns_used.add(1, attrs);
         }
 
+        // The provider reply has already been received and charged. Replayed
+        // results take precedence until dispatch reaches a live call.
+        if !replayed {
+            denials.validated()?;
+        }
         messages.push(response.message.clone());
 
         if response.message.tool_calls.is_empty() {
@@ -349,7 +366,7 @@ impl AgentLoop {
         }
 
         let tool_results = self
-            .dispatch_tool_calls(&response.message.tool_calls, &active_turn)
+            .dispatch_tool_calls(&response.message.tool_calls, &active_turn, denials)
             .await?;
         self.check_pending_spawn_hook_kill()?;
         messages.extend(tool_results.iter().cloned());

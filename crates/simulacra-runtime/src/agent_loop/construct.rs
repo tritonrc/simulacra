@@ -86,6 +86,12 @@ impl AgentLoop {
         }
     }
 
+    /// Replay recorded entries from the start while retaining this loop's
+    /// configured hooks and provider for live work at the frontier.
+    pub fn set_replay_journal(&mut self, entries: Vec<JournalEntry>) {
+        self.replay = Some(JournalReplayIterator::new(entries));
+    }
+
     /// Mirror the loop-owned budget into shared state read by `/proc`.
     pub fn set_proc_budget_mirror(
         &mut self,

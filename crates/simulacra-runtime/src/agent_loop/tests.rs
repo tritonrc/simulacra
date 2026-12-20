@@ -20,3 +20,4 @@ include!("tests/child_input.rs");
 mod otel_span_tests;
 
 mod s071;
+mod s072;
