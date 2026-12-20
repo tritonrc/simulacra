@@ -18,3 +18,5 @@ include!("tests/streaming_cancellation.rs");
 include!("tests/hitl.rs");
 include!("tests/child_input.rs");
 mod otel_span_tests;
+
+mod s071;

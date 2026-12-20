@@ -189,7 +189,8 @@ impl AgentLoop {
             }
         }
 
-        let provider_outcome = if self.has_replay_entry() {
+        let replayed = self.has_replay_entry();
+        let provider_outcome = if replayed {
             let kind = self.take_replay_entry()?;
             Ok(ProviderCallOutcome::Response {
                 response: Box::new(replay_llm_response(&kind)?),
@@ -228,6 +229,7 @@ impl AgentLoop {
         if let Some(ref pipeline) = self.pipeline {
             let after_ctx = serde_json::json!({
                 "agent_id": &self.config.agent_id.0,
+                "request_complete": !replayed && step.messages() == messages.as_slice(),
                 "request_model": &self.config.model,
                 "model": &response.model,
                 "content": &response.message.content,

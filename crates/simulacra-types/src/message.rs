@@ -15,7 +15,7 @@ pub enum Role {
 }
 
 /// A single message in a conversation.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Message {
     pub role: Role,
     pub content: String,
@@ -31,7 +31,7 @@ pub struct Message {
 }
 
 /// A tool call embedded in an assistant message.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolCallMessage {
     pub id: String,
     pub name: String,
