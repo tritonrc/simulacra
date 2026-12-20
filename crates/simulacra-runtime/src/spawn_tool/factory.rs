@@ -308,7 +308,7 @@ impl crate::TaskFactory for AgentTaskFactory {
                 child_config,
                 provider,
                 child_env.registry,
-                Box::new(simulacra_context::ObservationMaskingStrategy::new(5)),
+                Box::new(simulacra_context::SlidingWindowStrategy::new()),
                 child_env.proc.journal,
                 spawn_config.budget,
                 Some(child_env.sink),
