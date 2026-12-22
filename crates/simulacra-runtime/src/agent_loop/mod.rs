@@ -61,6 +61,14 @@ use tool_runtime::{ToolCallRuntime, ToolExecutionResult};
 /// ceiling rather than a guess that might exceed its real window.
 const CONTEXT_TOKEN_LIMIT: u64 = 128_000;
 
+/// The prefixes cover point releases: `claude-opus-5` covers `claude-opus-5-6`.
+const ONE_MILLION_WINDOW_FAMILIES: [&str; 4] = [
+    "claude-fable-5",
+    "claude-mythos-5",
+    "claude-opus-5",
+    "claude-sonnet-5",
+];
+
 /// Best-known context window for a model id, by family. Returns `None` for
 /// models this table does not recognize (the caller falls back to
 /// [`CONTEXT_TOKEN_LIMIT`]). `[1m]`-suffixed ids get the 1M window regardless
@@ -69,9 +77,12 @@ fn model_context_window(model: &str) -> Option<u64> {
     if model.ends_with("[1m]") {
         return Some(1_000_000);
     }
-    // claude-sonnet-5 serves a 1M window (observed: the API rejects its
-    // prompts at "> 1000000 maximum"). Other Claude families default to 200k.
-    if model.starts_with("claude-sonnet-5") {
+    // These families serve a 1M window at one price for every prompt size.
+    // claude-haiku-5 is left out: its price rises on prompts over 100k.
+    if ONE_MILLION_WINDOW_FAMILIES
+        .iter()
+        .any(|family| model.starts_with(family))
+    {
         return Some(1_000_000);
     }
     if model.starts_with("claude-") {
@@ -80,19 +91,22 @@ fn model_context_window(model: &str) -> Option<u64> {
     None
 }
 
-/// The compaction target for a model: its context window with 20% headroom.
-///
-/// The headroom is not decoration — it is the budget for everything that rides
-/// on top of the compacted message window: tool definitions and their JSON
-/// schemas (attached after compaction, uncounted by the strategy), the
-/// response's max_tokens, and within-turn growth (several tool results can
-/// land between compaction and the next request). A deployment whose tool
-/// schemas approach that reserve should set an explicit, lower
-/// `context_token_limit`.
+/// Compaction target for a 1M-window model, in estimated tokens. The strategies
+/// count with cl100k_base, and Claude counts 1.4x to 1.85x as many tokens for the
+/// same code, diffs and tool output, so this is up to 740k real tokens. The rest
+/// of the window holds what rides on top of the compacted messages: tool schemas
+/// (attached after compaction, uncounted by the strategy), the response's
+/// max_tokens, and within-turn growth.
+const ONE_MILLION_WINDOW_TARGET: u64 = 400_000;
+
+/// The compaction target for a model. A deployment whose tool schemas approach
+/// the reserve should set an explicit, lower `context_token_limit`.
 fn default_context_limit(model: &str) -> u64 {
-    model_context_window(model)
-        .map(|window| window / 5 * 4)
-        .unwrap_or(CONTEXT_TOKEN_LIMIT)
+    match model_context_window(model) {
+        Some(1_000_000) => ONE_MILLION_WINDOW_TARGET,
+        Some(window) => window / 5 * 4,
+        None => CONTEXT_TOKEN_LIMIT,
+    }
 }
 
 /// Size the compaction window: the lesser of the remaining cost budget and the
