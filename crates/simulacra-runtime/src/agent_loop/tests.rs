@@ -21,3 +21,4 @@ mod otel_span_tests;
 
 mod s071;
 mod s072;
+mod s074;

@@ -21,8 +21,8 @@ existing hook inputs, provider interface, journal schema and telemetry.
 - [ ] The final before context supplies at most one `request_hint` string
   of up to 1024 UTF-8 bytes. A later hook can revise or remove it. Absence
   or blank text adds nothing. For both ordinary and streaming live calls,
-  insert a nonblank hint verbatim as a separate system message after the
-  leading system messages of the compacted request. It lasts one request.
+  add a nonblank hint to the end of the compacted request, where S074 has
+  the provider send it in a form its model accepts. It guides one request.
   Keep it out of the transcript, journal, log output and next turn.
   No prompt messages enter hook input.
 - [ ] The request journal and before-hook message count still describe

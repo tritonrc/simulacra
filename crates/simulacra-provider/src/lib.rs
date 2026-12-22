@@ -15,6 +15,7 @@ mod transport;
 mod finish_reason;
 
 #[cfg(any(feature = "anthropic", feature = "openai"))]
+mod request_hints;
 mod tool_pairs;
 
 #[cfg(feature = "anthropic")]

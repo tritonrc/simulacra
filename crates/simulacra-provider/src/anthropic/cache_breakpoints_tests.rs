@@ -9,7 +9,7 @@ fn ephemeral() -> serde_json::Value {
 #[test]
 fn a_string_content_becomes_one_marked_text_block() {
     let mut body = json!({ "messages": [{ "role": "assistant", "content": "done" }] });
-    apply(&mut body, &[0]);
+    apply(&mut body, &[0], true);
     assert_eq!(
         body["messages"][0]["content"],
         json!([{ "type": "text", "text": "done", "cache_control": ephemeral() }])
@@ -23,7 +23,7 @@ fn the_last_cacheable_block_is_marked_and_thinking_is_skipped() {
         { "type": "text", "text": "" },
         { "type": "thinking", "thinking": "x", "signature": "s" }
     ] }] });
-    apply(&mut body, &[0]);
+    apply(&mut body, &[0], true);
     let blocks = &body["messages"][0]["content"];
     assert_eq!(blocks[0]["cache_control"], ephemeral());
     assert!(blocks[1].get("cache_control").is_none());
@@ -33,7 +33,7 @@ fn the_last_cacheable_block_is_marked_and_thinking_is_skipped() {
 #[test]
 fn an_empty_string_content_is_left_alone() {
     let mut body = json!({ "messages": [{ "role": "user", "content": "" }] });
-    apply(&mut body, &[0]);
+    apply(&mut body, &[0], true);
     assert_eq!(body["messages"][0]["content"], json!(""));
 }
 
@@ -43,7 +43,7 @@ fn only_the_last_three_breakpoints_are_kept() {
         { "role": "user", "content": "a" }, { "role": "user", "content": "b" },
         { "role": "user", "content": "c" }, { "role": "user", "content": "d" }
     ] });
-    apply(&mut body, &[0, 1, 2, 3]);
+    apply(&mut body, &[0, 1, 2, 3], true);
     assert_eq!(body["messages"][0]["content"], json!("a"));
     for index in 1..4 {
         assert_eq!(

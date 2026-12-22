@@ -21,9 +21,9 @@ impl HookModule for ToolHooks {
     }
 }
 
-struct Fixture {
-    agent: AgentLoop,
-    requests: Arc<Mutex<Vec<Vec<Message>>>>,
+pub(super) struct Fixture {
+    pub(super) agent: AgentLoop,
+    pub(super) requests: Arc<Mutex<Vec<Vec<Message>>>>,
     writes: Arc<Mutex<Vec<Value>>>,
     hooks: Arc<ToolHooks>,
 }
@@ -37,7 +37,11 @@ impl Fixture {
     }
 }
 
-fn fixture(replies: Vec<ProviderResponse>, policies: &[(&str, &str)], streaming: bool) -> Fixture {
+pub(super) fn fixture(
+    replies: Vec<ProviderResponse>,
+    policies: &[(&str, &str)],
+    streaming: bool,
+) -> Fixture {
     let mut pipeline = HookPipeline::new();
     for &(name, body) in policies {
         let js = format!(
@@ -110,7 +114,7 @@ fn call(id: &str, name: &str) -> ToolCallMessage {
 }
 
 #[tokio::test]
-async fn final_hint_follows_leading_system_messages_for_one_request_only() {
+async fn final_hint_ends_one_request_only() {
     let hint = format!(" secret{}\n", "é".repeat(508));
     assert_eq!(hint.len(), 1024);
     let draft = r#"if (phase === 'before') {
@@ -138,7 +142,7 @@ async fn final_hint_follows_leading_system_messages_for_one_request_only() {
         for turn in 0..3 {
             let mut expected = history.clone();
             if turn == 0 {
-                expected.insert(2, system(&hint));
+                expected.push(Message::request_hint(&hint));
             }
             let (result, logs) = capture_events(f.agent.run_single_turn(&mut history)).await;
             result.unwrap();
@@ -183,7 +187,7 @@ async fn hint_does_not_mask_compaction_or_count_as_history() {
             .iter()
             .map(|m| m.content.as_str())
             .collect::<Vec<_>>(),
-        [history[0].content.as_str(), "go", "new"]
+        [history[0].content.as_str(), "new", "go"]
     );
 }
 

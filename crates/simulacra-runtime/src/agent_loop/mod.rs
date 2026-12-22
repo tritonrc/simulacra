@@ -11,6 +11,7 @@ mod journal;
 mod meters;
 mod replay_helpers;
 mod run;
+mod sent_hints;
 mod tool_execution;
 mod tool_runtime;
 mod turn;
@@ -167,4 +168,5 @@ pub struct AgentLoop {
     policy_kill_signal: Arc<crate::policy_kill::PolicyKillSignal>,
     /// Stops the `stop` chain has denied since the last one it let through.
     stop_denials: u32,
+    sent_hints: sent_hints::SentHints,
 }
