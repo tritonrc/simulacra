@@ -91,19 +91,22 @@ fn model_context_window(model: &str) -> Option<u64> {
     None
 }
 
-/// The compaction target for a model: its context window with 20% headroom.
-///
-/// The headroom is not decoration — it is the budget for everything that rides
-/// on top of the compacted message window: tool definitions and their JSON
-/// schemas (attached after compaction, uncounted by the strategy), the
-/// response's max_tokens, and within-turn growth (several tool results can
-/// land between compaction and the next request). A deployment whose tool
-/// schemas approach that reserve should set an explicit, lower
-/// `context_token_limit`.
+/// Compaction target for a 1M-window model, in estimated tokens. The strategies
+/// count with cl100k_base, and Claude counts 1.4x to 1.85x as many tokens for the
+/// same code, diffs and tool output, so this is up to 740k real tokens. The rest
+/// of the window holds what rides on top of the compacted messages: tool schemas
+/// (attached after compaction, uncounted by the strategy), the response's
+/// max_tokens, and within-turn growth.
+const ONE_MILLION_WINDOW_TARGET: u64 = 400_000;
+
+/// The compaction target for a model. A deployment whose tool schemas approach
+/// the reserve should set an explicit, lower `context_token_limit`.
 fn default_context_limit(model: &str) -> u64 {
-    model_context_window(model)
-        .map(|window| window / 5 * 4)
-        .unwrap_or(CONTEXT_TOKEN_LIMIT)
+    match model_context_window(model) {
+        Some(1_000_000) => ONE_MILLION_WINDOW_TARGET,
+        Some(window) => window / 5 * 4,
+        None => CONTEXT_TOKEN_LIMIT,
+    }
 }
 
 /// Size the compaction window: the lesser of the remaining cost budget and the

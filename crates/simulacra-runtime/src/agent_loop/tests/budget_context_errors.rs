@@ -77,8 +77,8 @@ fn compaction_window_is_bounded_by_context_not_just_budget() {
 #[tokio::test]
 async fn compact_receives_the_model_derived_context_limit() {
     for (config_override, model, expected) in [
-        (None, "claude-sonnet-5", 800_000u64),
-        (None, "claude-opus-5-6", 800_000u64),
+        (None, "claude-sonnet-5", 400_000u64),
+        (None, "claude-opus-5-6", 400_000u64),
         (None, "unknown-model", CONTEXT_TOKEN_LIMIT),
         (Some(42_000u64), "claude-sonnet-5", 42_000u64),
     ] {
@@ -111,8 +111,8 @@ async fn compact_receives_the_model_derived_context_limit() {
 
 #[test]
 fn context_limit_derives_from_the_model_with_headroom() {
-    // Known 1M-window models compact to 800k (20% headroom for the response
-    // and within-turn growth).
+    // 1M-window models compact at 400k estimated tokens, which Claude can count
+    // as up to 740k.
     for model in [
         "claude-sonnet-5",
         "claude-sonnet-5-6",
@@ -123,7 +123,7 @@ fn context_limit_derives_from_the_model_with_headroom() {
         "claude-mythos-5-2",
         "claude-haiku-4-5[1m]",
     ] {
-        assert_eq!(default_context_limit(model), 800_000, "{model}");
+        assert_eq!(default_context_limit(model), 400_000, "{model}");
     }
     // Every other Claude model defaults to the 200k window.
     for model in [
@@ -142,7 +142,7 @@ fn context_limit_derives_from_the_model_with_headroom() {
         explicit.unwrap_or_else(|| default_context_limit(model))
     }
     assert_eq!(resolve(Some(42_000), "claude-sonnet-5"), 42_000);
-    assert_eq!(resolve(None, "claude-sonnet-5"), 800_000);
+    assert_eq!(resolve(None, "claude-sonnet-5"), 400_000);
 }
 
 #[tokio::test]
