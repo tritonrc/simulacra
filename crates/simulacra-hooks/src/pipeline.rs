@@ -151,11 +151,25 @@ impl HookPipeline {
         operation: Operation,
         context: &str,
     ) -> Result<(Verdict, String), HookError> {
+        self.run_after_observed(operation, context, |_, _| {})
+    }
+
+    /// As in [`Self::run_after`], reporting each modified Continue context
+    /// and its issuing hook before the next hook can replace it.
+    pub fn run_after_observed(
+        &self,
+        operation: Operation,
+        context: &str,
+        mut observe: impl FnMut(&str, &str),
+    ) -> Result<(Verdict, String), HookError> {
         let meters = HookMeters::get();
         let mut current_context = context.to_string();
         for hook in self.hooks(operation).iter().rev() {
             count(&meters.invocations, hook.name(), Phase::After, operation);
             let answer = hook.invoke(Phase::After, operation, &current_context);
+            if let Ok(Verdict::Continue(Some(modified))) = &answer {
+                observe(hook.name(), modified);
+            }
             after_step(hook.as_ref(), operation, answer, &mut current_context)?;
         }
         Ok((Verdict::continue_unchanged(), current_context))

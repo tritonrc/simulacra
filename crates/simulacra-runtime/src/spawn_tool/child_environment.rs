@@ -289,9 +289,10 @@ fn register_child_skill_mcp_catalog(
 fn register_child_skill_tool(
     registry: &mut simulacra_tool::ToolRegistry,
     cell: &Arc<simulacra_sandbox::AgentCell>,
-    skills: Vec<simulacra_tool::SkillMeta>,
+    mut skills: Vec<simulacra_tool::SkillMeta>,
     catalog: Option<Arc<simulacra_mcp::McpCatalog>>,
 ) -> Result<(), simulacra_types::ToolError> {
+    skills.retain(|skill| cell.capability.check_path_read(&skill.vfs_path).is_ok());
     if skills
         .iter()
         .any(|skill| !skill.disable_model_invocation && skill.allow_implicit_invocation)

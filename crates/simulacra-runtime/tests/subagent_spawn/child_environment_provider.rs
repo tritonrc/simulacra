@@ -6,6 +6,7 @@
 mod child_environment_provider {
     use super::*;
     include!("child_environment_support.rs");
+    include!("native_child_context.rs");
 
     #[tokio::test]
     async fn each_spawn_asks_the_provider_with_that_childs_id_and_uses_its_filesystem() {

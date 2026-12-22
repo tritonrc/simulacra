@@ -40,3 +40,7 @@
 | [S067](S067-amend-tool-definition.md) | A Host May Amend a Registered Tool's Definition | Active | `simulacra-tool` |
 | [S068](S068-cancelled-loop-starts-no-tool.md) | A Cancelled Loop Starts No Tool Call | Active | `simulacra-runtime` |
 | [S069](S069-anthropic-edited-history.md) | Anthropic Requests From a Host That Edits History | Active — implemented | `simulacra-provider` |
+| [S070](S070-native-child-context.md) | Native child context follows the token budget | Active | `simulacra-runtime` |
+| [S071](S071-request-completeness.md) | Report request completeness to model after-hooks | Active | `simulacra-runtime`, `simulacra-types` |
+| [S072](S072-llm-hook-feedback.md) | Request hints and tool call denials from LLM hooks | Active | `simulacra-hooks`, `simulacra-runtime` |
+| [S073](S073-readable-child-skills.md) | Advertise skills a native child can read | Active | `simulacra-runtime` |

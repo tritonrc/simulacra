@@ -77,7 +77,8 @@ fn compaction_window_is_bounded_by_context_not_just_budget() {
 #[tokio::test]
 async fn compact_receives_the_model_derived_context_limit() {
     for (config_override, model, expected) in [
-        (None, "claude-sonnet-5", 800_000u64),
+        (None, "claude-sonnet-5", 400_000u64),
+        (None, "claude-opus-5-6", 400_000u64),
         (None, "unknown-model", CONTEXT_TOKEN_LIMIT),
         (Some(42_000u64), "claude-sonnet-5", 42_000u64),
     ] {
@@ -110,13 +111,29 @@ async fn compact_receives_the_model_derived_context_limit() {
 
 #[test]
 fn context_limit_derives_from_the_model_with_headroom() {
-    // Known 1M-window models compact to 800k (20% headroom for the response
-    // and within-turn growth).
-    assert_eq!(default_context_limit("claude-sonnet-5"), 800_000);
-    assert_eq!(default_context_limit("claude-opus-5[1m]"), 800_000);
-    // Other Claude families default to the 200k window.
-    assert_eq!(default_context_limit("claude-haiku-4-5-20251001"), 160_000);
-    assert_eq!(default_context_limit("claude-fable-5"), 160_000);
+    // 1M-window models compact at 400k estimated tokens, which Claude can count
+    // as up to 740k.
+    for model in [
+        "claude-sonnet-5",
+        "claude-sonnet-5-6",
+        "claude-opus-5",
+        "claude-opus-5-5",
+        "claude-opus-5-6",
+        "claude-fable-5-2",
+        "claude-mythos-5-2",
+        "claude-haiku-4-5[1m]",
+    ] {
+        assert_eq!(default_context_limit(model), 400_000, "{model}");
+    }
+    // Every other Claude model defaults to the 200k window.
+    for model in [
+        "claude-haiku-4-5-20251001",
+        "claude-haiku-5-5",
+        "claude-opus-4-5",
+        "claude-sonnet-4-5",
+    ] {
+        assert_eq!(default_context_limit(model), 160_000, "{model}");
+    }
     // Unknown models keep the conservative historical ceiling.
     assert_eq!(default_context_limit("gpt-x"), CONTEXT_TOKEN_LIMIT);
 
@@ -125,7 +142,7 @@ fn context_limit_derives_from_the_model_with_headroom() {
         explicit.unwrap_or_else(|| default_context_limit(model))
     }
     assert_eq!(resolve(Some(42_000), "claude-sonnet-5"), 42_000);
-    assert_eq!(resolve(None, "claude-sonnet-5"), 800_000);
+    assert_eq!(resolve(None, "claude-sonnet-5"), 400_000);
 }
 
 #[tokio::test]

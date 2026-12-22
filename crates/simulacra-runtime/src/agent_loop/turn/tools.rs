@@ -16,10 +16,12 @@ impl AgentLoop {
         &mut self,
         tool_calls: &[simulacra_types::ToolCallMessage],
         active_turn: &ActiveTurn,
+        mut denials: feedback::ToolDenials,
     ) -> Result<Vec<Message>, RuntimeError> {
         let runtime = self.tool_call_runtime();
-        if !self.requires_tool_approval()
-            && !self.has_replay_entry()
+        if !self.has_replay_entry()
+            && denials.validated()?.is_empty()
+            && !self.requires_tool_approval()
             && runtime.supports_parallel_batch(tool_calls)
         {
             let mut starts = Vec::with_capacity(tool_calls.len());
@@ -37,21 +39,55 @@ impl AgentLoop {
             return Ok(messages);
         }
 
-        let mut messages = Vec::with_capacity(tool_calls.len());
+        // A parallel batch recorded its calls together before any results.
+        // Consume that prefix in order, even if today's hooks would deny one.
+        let mut recorded_calls = 0;
         for tc in tool_calls {
+            if !matches!(
+                self.replay.as_ref().and_then(JournalReplayIterator::peek),
+                Some(JournalEntryKind::ToolCall {
+                    tool_call_id: Some(_),
+                    ..
+                })
+            ) {
+                break;
+            }
+            self.journal_tool_call(tc)?;
+            recorded_calls += 1;
+        }
+
+        let mut messages = Vec::with_capacity(tool_calls.len());
+        for (index, tc) in tool_calls.iter().enumerate() {
             active_turn.record_tool_call();
             let started = Instant::now();
-            self.journal_tool_call(tc)?;
-            let replayed_result = self.take_replay_tool_result(&tc.id, &tc.name)?;
-            let was_replayed = replayed_result.is_some();
-            let result = match replayed_result {
-                Some((content, is_error, provider_content)) => ToolExecutionResult {
+            if index >= recorded_calls {
+                self.journal_tool_call(tc)?;
+            }
+            let result = if let Some((content, is_error, provider_content)) =
+                self.take_replay_tool_result(&tc.id, &tc.name)?
+            {
+                self.emit_tool_start(tc);
+                ToolExecutionResult {
                     content,
                     is_error,
                     cancelled: false,
                     provider_content,
-                },
-                None => match self.await_tool_approval(tc).await? {
+                }
+            } else if let Some(denial) = denials.validated()?.remove(&tc.id) {
+                self.journal_entry(JournalEntryKind::HookDenial {
+                    hook_name: denial.hook,
+                    operation: "tool_call".into(),
+                    reason: denial.reason.clone(),
+                })?;
+                self.emit_tool_start(tc);
+                ToolExecutionResult {
+                    content: simulacra_types::ToolError::ExecutionFailed(denial.reason).to_string(),
+                    is_error: true,
+                    cancelled: false,
+                    provider_content: vec![],
+                }
+            } else {
+                match self.await_tool_approval(tc).await? {
                     ToolApprovalDecision::Approved => {
                         self.emit_tool_start(tc);
                         runtime.execute_one(tc).await
@@ -66,11 +102,8 @@ impl AgentLoop {
                         self.emit_tool_start(tc);
                         ToolExecutionResult::cancelled()
                     }
-                },
+                }
             };
-            if was_replayed {
-                self.emit_tool_start(tc);
-            }
             messages.push(self.finish_tool_call(tc, result, started, active_turn)?);
         }
         Ok(messages)

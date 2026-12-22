@@ -127,7 +127,23 @@ impl AgentLoop {
                     selected = Some(offset);
                     break;
                 }
-                JournalEntryKind::ToolResult { .. }
+                // A policy decision immediately following the outer call is
+                // final even if writing its ToolResult was interrupted.
+                JournalEntryKind::HookDenial {
+                    operation, reason, ..
+                } if offset == 0 && operation == "tool_call" => {
+                    self.journal_entry(entry.entry.clone())?;
+                    if replay.remaining() == 1 {
+                        let error = simulacra_types::ToolError::ExecutionFailed(reason.clone());
+                        self.take_replay_entry()?;
+                        return Ok(Some((error.to_string(), true, vec![])));
+                    }
+                }
+                // Nested MCP audit calls have no outer call ID.
+                JournalEntryKind::ToolCall {
+                    tool_call_id: None, ..
+                }
+                | JournalEntryKind::ToolResult { .. }
                 | JournalEntryKind::ShellCommand { .. }
                 | JournalEntryKind::CodeExecution { .. }
                 | JournalEntryKind::SubAgentSpawned { .. }
