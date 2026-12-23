@@ -107,6 +107,15 @@ pub(super) fn fixture(
     content_type: &'static str,
     reply: &'static [u8],
 ) -> (AnthropicProvider, Requests) {
+    fixture_for(MODEL, status, content_type, reply)
+}
+
+pub(super) fn fixture_for(
+    model: &str,
+    status: u16,
+    content_type: &'static str,
+    reply: &'static [u8],
+) -> (AnthropicProvider, Requests) {
     let requests = Requests::default();
     let client = RecordingHttpClient {
         requests: requests.clone(),
@@ -115,7 +124,7 @@ pub(super) fn fixture(
         reply,
     };
     (
-        AnthropicProvider::with_http_client("fixture-key", MODEL, Box::new(client)),
+        AnthropicProvider::with_http_client("fixture-key", model, Box::new(client)),
         requests,
     )
 }

@@ -25,6 +25,10 @@ pub(crate) struct ApiRequest<'a> {
     /// Indexes into `messages` that end a host-marked cacheable prefix.
     #[serde(skip)]
     pub cache_breakpoints: Vec<usize>,
+    /// The last message is a hint sent as user text, absent from the next
+    /// request, so no cached prefix may include it.
+    #[serde(skip)]
+    pub ends_with_hint_text: bool,
 }
 
 impl ApiRequest<'_> {
@@ -34,7 +38,11 @@ impl ApiRequest<'_> {
             return serde_json::to_vec(self);
         }
         let mut body = serde_json::to_value(self)?;
-        super::cache_breakpoints::apply(&mut body, &self.cache_breakpoints);
+        super::cache_breakpoints::apply(
+            &mut body,
+            &self.cache_breakpoints,
+            self.cache_control.is_some(),
+        );
         serde_json::to_vec(&body)
     }
 }
@@ -58,6 +66,9 @@ impl CacheControl {
 #[derive(Debug, Serialize)]
 pub(crate) struct ApiMessage {
     pub role: String,
+    /// Set on a system message that applies to one request only (see S074).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clear_at: Option<&'static str>,
     pub content: ApiMessageContent,
 }
 
@@ -332,6 +343,13 @@ pub(crate) fn build_request_parts<'a>(
     model: &'a str,
     max_tokens: u32,
 ) -> ApiRequest<'a> {
+    let (without_hints, hint_text) = if super::mid_system::supported(model) {
+        (None, None)
+    } else {
+        let (history, hint) = crate::request_hints::split(messages);
+        (Some(history), hint)
+    };
+    let messages = without_hints.as_deref().unwrap_or(messages);
     let normalized = normalize_tool_pairs(messages);
     if message_sequence_changed(messages, &normalized) {
         let original_tool_results = tool_result_count(messages);
@@ -346,16 +364,36 @@ pub(crate) fn build_request_parts<'a>(
     let mut system_text: Option<String> = None;
     let mut api_messages: Vec<ApiMessage> = Vec::new();
     let mut cache_breakpoints = Vec::new();
+    let mut hint_text_at = None;
 
     for msg in &normalized {
+        // Anthropic takes a system message only between a user message and an
+        // assistant one, or last.
+        if msg.role != Role::Assistant && api_messages.last().is_some_and(is_system) {
+            api_messages.pop();
+        }
         // System content leads every request, so it can never end a prefix.
         if msg.role != Role::System
             && super::cache_breakpoints::is_marked(msg)
             && !api_messages.is_empty()
         {
-            cache_breakpoints.push(api_messages.len() - 1);
+            // A cleared message is in no cached prefix.
+            cache_breakpoints.extend(api_messages.iter().rposition(|m| !is_system(m)));
         }
         match msg.role {
+            Role::System if msg.is_request_hint() => {
+                let after_user = api_messages.last().is_some_and(|m| m.role == "user");
+                api_messages.push(if after_user {
+                    ApiMessage {
+                        role: "system".into(),
+                        clear_at: Some(super::mid_system::CLEAR_AT),
+                        content: ApiMessageContent::Text(msg.content.clone()),
+                    }
+                } else {
+                    hint_text_at = Some(api_messages.len());
+                    user_text(crate::request_hints::as_user_text(&msg.content))
+                });
+            }
             Role::System => {
                 // Anthropic takes system as a top-level field, not in messages.
                 // Concatenate if multiple system messages exist (defensive).
@@ -367,6 +405,7 @@ pub(crate) fn build_request_parts<'a>(
             Role::User => {
                 api_messages.push(ApiMessage {
                     role: "user".into(),
+                    clear_at: None,
                     content: ApiMessageContent::Text(msg.content.clone()),
                 });
             }
@@ -410,6 +449,7 @@ pub(crate) fn build_request_parts<'a>(
                 };
                 api_messages.push(ApiMessage {
                     role: "assistant".into(),
+                    clear_at: None,
                     content,
                 });
             }
@@ -433,6 +473,7 @@ pub(crate) fn build_request_parts<'a>(
                 };
                 api_messages.push(ApiMessage {
                     role: "user".into(),
+                    clear_at: None,
                     content: ApiMessageContent::Blocks(vec![ApiRequestContentBlock::ToolResult {
                         tool_use_id: tool_call_id,
                         content,
@@ -441,6 +482,11 @@ pub(crate) fn build_request_parts<'a>(
                 });
             }
         }
+    }
+
+    if let Some(hint) = hint_text {
+        hint_text_at = Some(api_messages.len());
+        api_messages.push(user_text(crate::request_hints::as_user_text(hint)));
     }
 
     let api_tools: Vec<ApiTool<'_>> = tools
@@ -455,6 +501,7 @@ pub(crate) fn build_request_parts<'a>(
     ApiRequest {
         model,
         max_tokens,
+        ends_with_hint_text: hint_text_at.is_some_and(|at| at + 1 == api_messages.len()),
         messages: api_messages,
         system: system_text,
         tools: api_tools,
@@ -462,6 +509,18 @@ pub(crate) fn build_request_parts<'a>(
         thinking: None,
         cache_control: None,
         cache_breakpoints,
+    }
+}
+
+fn is_system(message: &ApiMessage) -> bool {
+    message.role == "system"
+}
+
+fn user_text(text: String) -> ApiMessage {
+    ApiMessage {
+        role: "user".into(),
+        clear_at: None,
+        content: ApiMessageContent::Text(text),
     }
 }
 

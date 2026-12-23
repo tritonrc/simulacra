@@ -14,6 +14,7 @@ use tracing::Instrument;
 
 use super::edited_history;
 use super::endpoint;
+use super::mid_system;
 use super::output_cap;
 use super::stream_error::{self, read_error};
 use crate::transport::{TransportStage, transport_error};
@@ -312,7 +313,13 @@ impl AnthropicProvider {
         max_tokens: u32,
     ) -> api_types::ApiRequest<'a> {
         let mut request = api_types::build_request_parts(messages, tools, &self.model, max_tokens);
-        if self.prompt_caching {
+        if self.prompt_caching && request.ends_with_hint_text {
+            // Automatic caching would end the cached prefix at the hint.
+            if let Some(before_hint) = request.messages.len().checked_sub(2) {
+                request.cache_breakpoints.push(before_hint);
+                request.cache_breakpoints.dedup();
+            }
+        } else if self.prompt_caching {
             request.cache_control = Some(api_types::CacheControl::EPHEMERAL);
         } else {
             request.cache_breakpoints.clear();
@@ -323,14 +330,21 @@ impl AnthropicProvider {
         request
     }
 
-    fn headers(&self) -> Vec<(String, String)> {
+    fn headers(&self, request: &api_types::ApiRequest<'_>) -> Vec<(String, String)> {
         let mut headers = vec![
             ("x-api-key".to_owned(), self.api_key.clone()),
             ("anthropic-version".to_owned(), ANTHROPIC_VERSION.to_owned()),
             ("content-type".to_owned(), "application/json".to_owned()),
         ];
+        let mut betas = Vec::new();
         if self.history_edits {
-            headers.push(("anthropic-beta".to_owned(), edited_history::BETA.to_owned()));
+            betas.push(edited_history::BETA);
+        }
+        if request.messages.iter().any(|m| m.clear_at.is_some()) {
+            betas.push(mid_system::BETA);
+        }
+        if !betas.is_empty() {
+            headers.push(("anthropic-beta".to_owned(), betas.join(",")));
         }
         headers
     }
@@ -877,7 +891,7 @@ impl AnthropicProvider {
             }
         };
 
-        let headers = self.headers();
+        let headers = self.headers(&api_req);
 
         let http = &*self.http;
         let model = self.model.clone();
@@ -1099,7 +1113,7 @@ impl StreamingProvider for AnthropicProvider {
             }
         };
 
-        let headers = self.headers();
+        let headers = self.headers(&api_req);
 
         let http = &*self.http;
         let model = self.model.clone();

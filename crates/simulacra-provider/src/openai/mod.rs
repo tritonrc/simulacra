@@ -71,8 +71,12 @@ impl OpenAiProvider {
         stream: bool,
         output_cap: Option<u64>,
     ) -> serde_json::Value {
-        let api_messages =
-            tool_images::encode_messages(&crate::tool_pairs::normalize_tool_pairs(messages));
+        let (history, hint) = crate::request_hints::split(messages);
+        let mut api_messages =
+            tool_images::encode_messages(&crate::tool_pairs::normalize_tool_pairs(&history));
+        if let Some(hint) = hint {
+            encode::push_request_hint(&mut api_messages, hint, &self.config.model);
+        }
 
         let mut body = serde_json::json!({
             "model": self.config.model,

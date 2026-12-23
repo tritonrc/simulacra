@@ -5,6 +5,7 @@ mod cache_breakpoints;
 mod client;
 mod edited_history;
 mod endpoint;
+mod mid_system;
 mod output_cap;
 mod stream_error;
 
@@ -17,5 +18,7 @@ mod edited_history_tests;
 mod endpoint_tests;
 #[cfg(test)]
 mod forced_tool_tests;
+#[cfg(test)]
+mod request_hint_tests;
 #[cfg(test)]
 mod upstream_text_tests;

@@ -21,9 +21,9 @@ fn field<'a>(context: &'a str, key: &str) -> Option<&'a str> {
         .map(RawValue::get)
 }
 
-pub(super) fn insert_hint(messages: &mut Vec<Message>, context: &str) -> Result<(), RuntimeError> {
+pub(super) fn hint(context: &str) -> Result<Option<Message>, RuntimeError> {
     let Some(hint) = field(context, "request_hint") else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(text) = serde_json::from_str::<String>(hint)
         .ok()
@@ -33,23 +33,7 @@ pub(super) fn insert_hint(messages: &mut Vec<Message>, context: &str) -> Result<
             "request_hint must be a string of at most 1024 bytes".into(),
         ));
     };
-    if !text.trim().is_empty() {
-        let index = messages
-            .iter()
-            .take_while(|m| m.role == Role::System)
-            .count();
-        messages.insert(
-            index,
-            Message {
-                role: Role::System,
-                content: text,
-                tool_calls: vec![],
-                tool_call_id: None,
-                provider_content: vec![],
-            },
-        );
-    }
-    Ok(())
+    Ok((!text.trim().is_empty()).then(|| Message::request_hint(text)))
 }
 
 pub(super) struct Denial {

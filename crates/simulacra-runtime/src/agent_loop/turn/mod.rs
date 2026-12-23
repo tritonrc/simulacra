@@ -140,8 +140,9 @@ impl AgentLoop {
         self.consume_replay_entry(&llm_request)?;
 
         let replayed = self.has_replay_entry();
-        // Compare the history before any request-only hint is inserted.
+        // Compare the history before any request-only hint is added.
         let request_complete = self.pipeline.is_some() && !replayed && compacted == *messages;
+        let mut hint = None;
         if let Some(ref pipeline) = self.pipeline {
             let before_ctx = serde_json::json!({
                 "model": &self.config.model,
@@ -153,7 +154,7 @@ impl AgentLoop {
             {
                 Ok((simulacra_hooks::Verdict::Continue(_), context, _)) => {
                     if !replayed {
-                        feedback::insert_hint(&mut compacted, &context)?;
+                        hint = feedback::hint(&context)?;
                     }
                 }
                 Ok((simulacra_hooks::Verdict::Deny(reason), _, Some(hook))) => {
@@ -207,6 +208,8 @@ impl AgentLoop {
                 active_turn.mark_cancelled();
                 return Ok(Self::cancelled_execution());
             }
+            self.sent_hints.restore(&mut compacted);
+            compacted.extend(hint.clone());
             let step = StepContext::new(compacted, tool_defs);
             self.call_provider(&step, &active_turn).await
         };
@@ -232,6 +235,9 @@ impl AgentLoop {
         // journal, or dispatcher sees the response, so the persisted message
         // and the next request stay consistent — no orphan tool_use.
         enforce_tool_calls_require_tool_use_finish(&mut response);
+        if let Some(hint) = hint.filter(|_| !cancelled) {
+            self.sent_hints.record(hint, &response.message);
+        }
 
         let mut denials = feedback::ToolDenials::default();
         if let Some(ref pipeline) = self.pipeline {

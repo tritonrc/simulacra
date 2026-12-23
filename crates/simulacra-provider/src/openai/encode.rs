@@ -34,3 +34,37 @@ pub(super) fn message(msg: &Message) -> serde_json::Value {
     }
     m
 }
+
+/// End the request with its hint (S074). OpenAI's own models take a developer
+/// message anywhere, and it is never a cache boundary. Other models behind a
+/// compatible gateway may reject one that is not first, or have it moved to
+/// the front, so they get user text. Some of their chat templates also reject
+/// two user messages in a row, so that text joins a user message it follows.
+pub(super) fn push_request_hint(messages: &mut Vec<serde_json::Value>, hint: &str, model: &str) {
+    if is_openai_model(model) {
+        messages.push(serde_json::json!({ "role": "developer", "content": hint }));
+        return;
+    }
+    let text = crate::request_hints::as_user_text(hint);
+    let Some(last) = messages.last_mut().filter(|m| m["role"] == "user") else {
+        messages.push(serde_json::json!({ "role": "user", "content": text }));
+        return;
+    };
+    let content = &mut last["content"];
+    if let Some(parts) = content.as_array_mut() {
+        parts.push(serde_json::json!({ "type": "text", "text": text }));
+    } else {
+        *content = format!("{}\n\n{text}", content.as_str().unwrap_or_default()).into();
+    }
+}
+
+/// Gateways prefix the model id with a provider, as in `openai/gpt-6`.
+fn is_openai_model(model: &str) -> bool {
+    let id = model.rsplit('/').next().unwrap_or(model);
+    // gpt-oss is open-weight and served by other backends.
+    let gpt = id.starts_with("gpt-") && !id.starts_with("gpt-oss");
+    let o_series = id
+        .strip_prefix('o')
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    gpt || o_series
+}

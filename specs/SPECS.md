@@ -44,3 +44,4 @@
 | [S071](S071-request-completeness.md) | Report request completeness to model after-hooks | Active | `simulacra-runtime`, `simulacra-types` |
 | [S072](S072-llm-hook-feedback.md) | Request hints and tool call denials from LLM hooks | Active | `simulacra-hooks`, `simulacra-runtime` |
 | [S073](S073-readable-child-skills.md) | Advertise skills a native child can read | Active | `simulacra-runtime` |
+| [S074](S074-hints-keep-the-prompt-cache.md) | Request hints keep the prompt cache | Active | `simulacra-types`, `simulacra-runtime`, `simulacra-provider` |

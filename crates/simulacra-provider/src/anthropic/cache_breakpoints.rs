@@ -9,8 +9,8 @@ use simulacra_types::{Message, ProviderContentBlock};
 
 const MARKER: &str = "cache_breakpoint_before";
 
-/// Anthropic allows four breakpoints; automatic caching takes one.
-const MAX_EXPLICIT: usize = 3;
+/// Anthropic's limit for one request; automatic caching takes one.
+const MAX_BREAKPOINTS: usize = 4;
 
 /// Marks a message: with prompt caching on, the request caches the prefix that
 /// ends just before it. A marked system message is ignored: system content
@@ -38,8 +38,10 @@ fn is_marker(block: &ProviderContentBlock) -> bool {
 
 /// Puts `cache_control` on the last cacheable block of each listed message in
 /// a serialized request. Thinking blocks and empty text cannot carry it.
-pub(crate) fn apply(body: &mut serde_json::Value, messages: &[usize]) {
-    let skip = messages.len().saturating_sub(MAX_EXPLICIT);
+pub(crate) fn apply(body: &mut serde_json::Value, messages: &[usize], automatic: bool) {
+    let skip = messages
+        .len()
+        .saturating_sub(MAX_BREAKPOINTS - usize::from(automatic));
     for &index in &messages[skip..] {
         let Some(content) = body
             .get_mut("messages")

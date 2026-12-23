@@ -30,6 +30,34 @@ pub struct Message {
     pub provider_content: Vec<ProviderContentBlock>,
 }
 
+const REQUEST_HINT: &str = "request_hint";
+
+impl Message {
+    /// Guidance for the single request it ends (S072). Providers send it in
+    /// whatever form their model accepts, and it says nothing once another
+    /// message follows it (S074).
+    pub fn request_hint(text: impl Into<String>) -> Self {
+        Self {
+            role: Role::System,
+            content: text.into(),
+            tool_calls: vec![],
+            tool_call_id: None,
+            provider_content: vec![ProviderContentBlock {
+                provider: "simulacra".into(),
+                value: serde_json::json!({ "type": REQUEST_HINT }),
+            }],
+        }
+    }
+
+    pub fn is_request_hint(&self) -> bool {
+        self.role == Role::System
+            && self.provider_content.iter().any(|block| {
+                block.provider == "simulacra"
+                    && block.value.get("type").and_then(|t| t.as_str()) == Some(REQUEST_HINT)
+            })
+    }
+}
+
 /// A tool call embedded in an assistant message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolCallMessage {

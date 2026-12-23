@@ -42,6 +42,7 @@ impl AgentLoop {
             spawn_hook_journal_frontier,
             policy_kill_signal,
             stop_denials: 0,
+            sent_hints: Default::default(),
         }
     }
 
@@ -83,6 +84,7 @@ impl AgentLoop {
             spawn_hook_journal_frontier,
             policy_kill_signal,
             stop_denials: 0,
+            sent_hints: Default::default(),
         }
     }
 
