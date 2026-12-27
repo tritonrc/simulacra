@@ -7,14 +7,15 @@ use std::time::Instant;
 use rquickjs::context::EvalOptions;
 use rquickjs::promise::MaybePromise;
 use rquickjs::{
-    Array, AsyncContext, AsyncRuntime, CatchResultExt, Function, JobError, Promise, Value,
+    Array, AsyncContext, AsyncRuntime, CatchResultExt, Function, JobError, Module, Promise, Value,
 };
 use tracing::Instrument;
 
 use super::JsRuntime;
 use super::host::install_tools;
 use crate::formatting::SharedCapture;
-use crate::module_loading::{RemoteUrlSet, extract_module_loading_error, wrap_module_for_result};
+use crate::module_body::module_candidates;
+use crate::module_loading::{RemoteUrlSet, extract_module_loading_error};
 use crate::{JsError, JsHostApiProfile, JsOutput, install_workflow_api_restrictions};
 
 impl JsRuntime {
@@ -317,12 +318,22 @@ impl JsRuntime {
         stdout_buf: &SharedCapture,
         exit_code_cell: &Rc<RefCell<Option<i32>>>,
     ) -> Result<JsOutput, JsError> {
-        let wrapped = wrap_module_for_result(code);
-
-        let mut opts = EvalOptions::default();
-        opts.global = false;
-        opts.promise = true;
-        let res: rquickjs::Result<Promise<'_>> = ctx.eval_with_options(wrapped, opts);
+        // Compiling resolves imports but runs nothing, so candidates can be
+        // tried and discarded; only the chosen one is evaluated.
+        let mut candidates = module_candidates(code).into_iter().peekable();
+        let module = loop {
+            let Some(source) = candidates.next() else {
+                return Err(JsError::Runtime("no module candidate".into()));
+            };
+            match Module::declare(ctx.clone(), "eval_script", source).catch(ctx) {
+                Ok(module) => break module,
+                Err(caught) if candidates.peek().is_none() => {
+                    return Self::handle_error(caught, stdout_buf, exit_code_cell);
+                }
+                Err(_) => {}
+            }
+        };
+        let res = module.eval().map(|(_, promise)| promise);
 
         match res.catch(ctx) {
             Ok(promise) => match promise.into_future::<Value<'_>>().await.catch(ctx) {

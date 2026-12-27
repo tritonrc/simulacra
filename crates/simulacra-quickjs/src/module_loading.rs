@@ -178,7 +178,10 @@ pub(crate) fn static_import_specifiers(source: &str) -> Vec<String> {
     specifiers
 }
 
-fn parse_import_declaration(source: &str, after_import: usize) -> Option<(String, usize)> {
+pub(crate) fn parse_import_declaration(
+    source: &str,
+    after_import: usize,
+) -> Option<(String, usize)> {
     let bytes = source.as_bytes();
     let index = skip_ws_and_comments(bytes, after_import);
     match bytes.get(index).copied() {
@@ -265,7 +268,7 @@ fn skip_quoted(bytes: &[u8], quote_index: usize) -> Option<usize> {
     None
 }
 
-fn skip_ws_and_comments(bytes: &[u8], mut index: usize) -> usize {
+pub(crate) fn skip_ws_and_comments(bytes: &[u8], mut index: usize) -> usize {
     loop {
         while index < bytes.len() && bytes[index].is_ascii_whitespace() {
             index += 1;
@@ -293,7 +296,7 @@ fn is_ident_start(byte: u8) -> bool {
     byte.is_ascii_alphabetic() || byte == b'_' || byte == b'$'
 }
 
-fn is_ident_continue(byte: u8) -> bool {
+pub(crate) fn is_ident_continue(byte: u8) -> bool {
     is_ident_start(byte) || byte.is_ascii_digit()
 }
 
@@ -399,31 +402,4 @@ pub(crate) fn extract_module_loading_error(msg: &str) -> Option<String> {
         return Some(rest[pos + 3..].to_string());
     }
     None
-}
-
-pub(crate) fn wrap_module_for_result(code: &str) -> String {
-    let lines: Vec<&str> = code.lines().collect();
-    let last_expr_idx = lines.iter().rposition(|line| {
-        let trimmed = line.trim();
-        !trimmed.is_empty()
-            && !trimmed.starts_with("import ")
-            && !trimmed.starts_with("export ")
-            && !trimmed.starts_with("//")
-    });
-
-    match last_expr_idx {
-        Some(idx) => {
-            let mut result = Vec::with_capacity(lines.len());
-            for (i, line) in lines.iter().enumerate() {
-                if i == idx {
-                    let trimmed = line.trim().trim_end_matches(';');
-                    result.push(format!("globalThis.__simulacraResult__ = ({trimmed});"));
-                } else {
-                    result.push(line.to_string());
-                }
-            }
-            result.join("\n")
-        }
-        None => code.to_string(),
-    }
 }
