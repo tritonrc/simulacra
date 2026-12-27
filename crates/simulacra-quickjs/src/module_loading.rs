@@ -412,7 +412,8 @@ pub(crate) fn wrap_module_for_result(code: &str) -> String {
     });
 
     match last_expr_idx {
-        Some(idx) => {
+        // Parenthesizing a declaration would parse, but unhoist the function.
+        Some(idx) if !is_function_declaration(lines[idx]) => {
             let mut result = Vec::with_capacity(lines.len());
             for (i, line) in lines.iter().enumerate() {
                 if i == idx {
@@ -424,6 +425,14 @@ pub(crate) fn wrap_module_for_result(code: &str) -> String {
             }
             result.join("\n")
         }
-        None => code.to_string(),
+        _ => code.to_string(),
     }
+}
+
+fn is_function_declaration(line: &str) -> bool {
+    let line = line.trim_start();
+    let line = line.strip_prefix("async ").unwrap_or(line);
+    let declares = line.starts_with("function ") || line.starts_with("function*");
+    // `function f() {}()` is a call that continues the line above.
+    declares && line.trim_end_matches([';', ' ']).ends_with('}')
 }

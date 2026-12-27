@@ -317,12 +317,19 @@ impl JsRuntime {
         stdout_buf: &SharedCapture,
         exit_code_cell: &Rc<RefCell<Option<i32>>>,
     ) -> Result<JsOutput, JsError> {
-        let wrapped = wrap_module_for_result(code);
-
-        let mut opts = EvalOptions::default();
-        opts.global = false;
-        opts.promise = true;
-        let res: rquickjs::Result<Promise<'_>> = ctx.eval_with_options(wrapped, opts);
+        let eval_module = |source: String| -> rquickjs::Result<Promise<'_>> {
+            let mut opts = EvalOptions::default();
+            opts.global = false;
+            opts.promise = true;
+            ctx.eval_with_options(source, opts)
+        };
+        // The result capture rewrites a line and can break a valid script. A
+        // synchronous error means the module never ran (a throw while running
+        // rejects the promise), so the script as written is safe to evaluate.
+        let res = eval_module(wrap_module_for_result(code)).or_else(|_| {
+            ctx.catch();
+            eval_module(code.to_string())
+        });
 
         match res.catch(ctx) {
             Ok(promise) => match promise.into_future::<Value<'_>>().await.catch(ctx) {
