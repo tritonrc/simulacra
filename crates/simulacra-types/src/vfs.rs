@@ -145,62 +145,6 @@ fn path_matches_prefix(path: &std::path::Path, prefix: &str) -> bool {
     false
 }
 
-#[cfg(test)]
-mod path_matches_prefix_tests {
-    use super::path_matches_prefix;
-    use std::path::Path;
-
-    #[test]
-    fn empty_prefix_matches_anything() {
-        assert!(path_matches_prefix(Path::new("/foo/bar"), ""));
-        assert!(path_matches_prefix(Path::new("/"), ""));
-    }
-
-    #[test]
-    fn root_prefix_matches_anything() {
-        assert!(path_matches_prefix(Path::new("/foo/bar"), "/"));
-        assert!(path_matches_prefix(Path::new("/anything"), "/"));
-    }
-
-    #[test]
-    fn segment_aware_prefix_accepts_exact_match() {
-        assert!(path_matches_prefix(Path::new("/foo"), "/foo"));
-    }
-
-    #[test]
-    fn segment_aware_prefix_accepts_child_paths() {
-        assert!(path_matches_prefix(Path::new("/foo/bar"), "/foo"));
-        assert!(path_matches_prefix(Path::new("/foo/bar/baz"), "/foo"));
-    }
-
-    #[test]
-    fn segment_aware_prefix_rejects_sibling_with_shared_byte_prefix() {
-        // The whole point of the fix: `/foobar` is NOT under `/foo`.
-        assert!(!path_matches_prefix(Path::new("/foobar"), "/foo"));
-        assert!(!path_matches_prefix(Path::new("/foobar/baz"), "/foo"));
-    }
-
-    #[test]
-    fn trailing_slash_on_prefix_is_normalized() {
-        assert!(path_matches_prefix(Path::new("/foo"), "/foo/"));
-        assert!(path_matches_prefix(Path::new("/foo/bar"), "/foo/"));
-        assert!(!path_matches_prefix(Path::new("/foobar"), "/foo/"));
-    }
-
-    #[test]
-    fn unicode_paths_match_segment_aware() {
-        // Non-ASCII bytes inside a path segment must still match correctly:
-        // `/résumé` should match prefix `/résumé`, and `/résumés` (different
-        // segment) should not match `/résumé`.
-        assert!(path_matches_prefix(
-            Path::new("/résumé/draft.md"),
-            "/résumé"
-        ));
-        assert!(path_matches_prefix(Path::new("/résumé"), "/résumé"));
-        assert!(!path_matches_prefix(Path::new("/résumés"), "/résumé"));
-    }
-}
-
 /// Errors from VFS operations.
 #[derive(Debug, thiserror::Error)]
 pub enum VfsError {
@@ -361,5 +305,61 @@ impl VirtualFs for std::sync::Arc<dyn VirtualFs> {
     }
     fn list_dir_bounded(&self, path: &str) -> Result<DirListing, VfsError> {
         (**self).list_dir_bounded(path)
+    }
+}
+
+#[cfg(test)]
+mod path_matches_prefix_tests {
+    use super::path_matches_prefix;
+    use std::path::Path;
+
+    #[test]
+    fn empty_prefix_matches_anything() {
+        assert!(path_matches_prefix(Path::new("/foo/bar"), ""));
+        assert!(path_matches_prefix(Path::new("/"), ""));
+    }
+
+    #[test]
+    fn root_prefix_matches_anything() {
+        assert!(path_matches_prefix(Path::new("/foo/bar"), "/"));
+        assert!(path_matches_prefix(Path::new("/anything"), "/"));
+    }
+
+    #[test]
+    fn segment_aware_prefix_accepts_exact_match() {
+        assert!(path_matches_prefix(Path::new("/foo"), "/foo"));
+    }
+
+    #[test]
+    fn segment_aware_prefix_accepts_child_paths() {
+        assert!(path_matches_prefix(Path::new("/foo/bar"), "/foo"));
+        assert!(path_matches_prefix(Path::new("/foo/bar/baz"), "/foo"));
+    }
+
+    #[test]
+    fn segment_aware_prefix_rejects_sibling_with_shared_byte_prefix() {
+        // The whole point of the fix: `/foobar` is NOT under `/foo`.
+        assert!(!path_matches_prefix(Path::new("/foobar"), "/foo"));
+        assert!(!path_matches_prefix(Path::new("/foobar/baz"), "/foo"));
+    }
+
+    #[test]
+    fn trailing_slash_on_prefix_is_normalized() {
+        assert!(path_matches_prefix(Path::new("/foo"), "/foo/"));
+        assert!(path_matches_prefix(Path::new("/foo/bar"), "/foo/"));
+        assert!(!path_matches_prefix(Path::new("/foobar"), "/foo/"));
+    }
+
+    #[test]
+    fn unicode_paths_match_segment_aware() {
+        // Non-ASCII bytes inside a path segment must still match correctly:
+        // `/résumé` should match prefix `/résumé`, and `/résumés` (different
+        // segment) should not match `/résumé`.
+        assert!(path_matches_prefix(
+            Path::new("/résumé/draft.md"),
+            "/résumé"
+        ));
+        assert!(path_matches_prefix(Path::new("/résumé"), "/résumé"));
+        assert!(!path_matches_prefix(Path::new("/résumés"), "/résumé"));
     }
 }
