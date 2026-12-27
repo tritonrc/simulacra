@@ -7,6 +7,7 @@ use crate::module_loading::{is_ident_continue, parse_import_declaration, skip_ws
 const OPEN: &str = ";globalThis.__simulacraResult__ = await (async () => {";
 const RESULT: &str = "globalThis.__simulacraResult__";
 const LOCAL: &str = "__simulacraLast__";
+const MAX_CAPTURE_READINGS: usize = 8;
 
 /// Ways to compile a module script, best first. Each leaves the script's result
 /// in `globalThis.__simulacraResult__`, if it has one. The first that compiles
@@ -92,6 +93,8 @@ fn capture_last_line(body: &str, target: &str) -> Vec<String> {
         .enumerate()
         .filter(|(index, code)| *index == 0 || code.ends_with(';'))
         .map(|(_, code)| code)
+        // Each becomes a copy of the script, so their number is bounded.
+        .take(MAX_CAPTURE_READINGS)
         .map(|expression| {
             let expression = expression.trim_end_matches(';');
             // A comment left on the line must not swallow the parenthesis.
@@ -142,4 +145,15 @@ fn is_function_declaration(line: &str) -> bool {
     // `function f() {}()` is a call that continues the line above. A trailing
     // comment, which may hold a marker of its own, does not make it one.
     declares && readings(line).any(|code| code.trim_end_matches([';', ' ']).ends_with('}'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::module_candidates;
+
+    #[test]
+    fn a_line_full_of_comment_markers_does_not_multiply_the_script() {
+        let code = format!("import p from 'p';\n{}", "1; //".repeat(4096));
+        assert!(module_candidates(&code).len() < 32);
+    }
 }
