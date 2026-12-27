@@ -11,6 +11,7 @@ mod crypto_module;
 mod formatting;
 mod globals;
 mod host_api;
+mod module_body;
 mod module_loading;
 mod native_modules;
 mod path_module;

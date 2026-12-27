@@ -7,6 +7,7 @@
 
 1. Each `AgentCell` gets exactly one `JsRuntime` wrapper for host configuration and caches, but each `eval` creates a fresh QuickJS runtime/context. JS globals, prototypes, monkey patches, and module instances are never shared across tool calls.
 2. JS code runs in ESM mode. `require()` is not available.
+2a. A script with `import` or `export` statements runs as a module. Unless it exports, the code after its opening imports runs as the body of an async function: `return` works at the top level, any statement may come last, and the result is the returned value, or else that of a final expression. Line numbers are those of the script.
 3. Host functions (`fs.readFileSync`, `fs.writeFileSync`, `console.log`) are implemented in Rust, not JS polyfills.
 3a. Built-in modules can be imported with either `simulacra:*` names or Node-like aliases for the same mediated modules (`fs`, `console`, `process`, `path`, `crypto`). Arbitrary bare package imports remain unsupported.
 4. **Golden Rule delegation:** `simulacra-quickjs` itself does NOT check capabilities, budgets, or write journal entries. It is a pure execution environment. All Golden Rule enforcement happens at the `AgentCell` proxy layer (see S011). Host functions that perform side effects (fs, fetch) call back through `AgentCell` proxy methods, which enforce the full chain.
@@ -42,6 +43,7 @@ Fetch API behavior is specified in S021. The `fetch()` global, `Headers`, `Reque
 - [x] `console.log("hello")` captures output to virtual stdout.
 - [x] Uncaught exception returns error with message.
 - [x] Host function respects VFS path resolution (no escape from virtual root).
+- [x] A module script may `return` at the top level or end in any statement, and each script runs once. **Tested in `tests/module_result.rs`.**
 - [x] `require()` is not available (throws error). **Tested in `require_is_not_available_and_throws_error`.**
 - [x] ESM imports of built-in modules work with both `simulacra:*` names and Node-like aliases. **Tested in `bare_fs_default_import_aliases_simulacra_fs` and `bare_fs_named_import_aliases_simulacra_fs`.**
 - [x] `simulacra:fs` exposes `readFileSync` and `writeFileSync` as named and default-export methods. **Tested in `simulacra_fs_sync_named_import_style_is_supported` and `simulacra_fs_default_export_exposes_sync_aliases`.**

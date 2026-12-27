@@ -3,8 +3,11 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
-use simulacra_quickjs::{BoxFuture, JsError, JsHost, JsOutput, JsRuntime, JsRuntimeOptions};
+use simulacra_quickjs::{
+    BoxFuture, FsProxy, JsError, JsHost, JsOutput, JsRuntime, JsRuntimeOptions,
+};
 use simulacra_vfs::MemoryFs;
 
 fn runtime() -> JsRuntime {
@@ -89,6 +92,118 @@ async fn a_syntax_error_is_reported_where_the_script_has_it() {
         .expect_err("must not parse");
     let message = error.to_string();
     assert!(message.contains(":3:11"), "{message}");
+}
+
+#[tokio::test]
+async fn return_works_at_the_top_level_and_in_nested_blocks() {
+    for (body, expected) in [
+        ("return 42;", "42"),
+        ("if (true) {\n  return 1;\n}\nreturn 2;", "1"),
+        (
+            "for (const x of [3, 4]) {\n  if (x > 3) {\n    return x;\n  }\n}",
+            "4",
+        ),
+        ("const n = await Promise.resolve(5);\nreturn n // done", "5"),
+        ("Promise.resolve(6)", "6"),
+        ("40 + 2 // answer", "42"),
+        ("40 + 3; // answer", "43"),
+        ("'http://x'", "http://x"),
+    ] {
+        let output = run(body)
+            .await
+            .unwrap_or_else(|error| panic!("{body}: {error}"));
+        assert_eq!(output.result.as_deref(), Some(expected), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_braceless_loop_on_the_last_line_runs_to_the_end() {
+    let output = run("for (const x of [1, 2, 3])\n  console.log(x);")
+        .await
+        .expect("eval");
+    assert_eq!(output.stdout, "1\n2\n3\n");
+}
+
+#[tokio::test]
+async fn imports_over_several_lines_and_without_semicolons_stay_at_module_top() {
+    let code = "// setup\nimport {\n  join,\n  basename,\n} from 'simulacra:path'\nimport path from \"simulacra:path\"; // note\nreturn basename(join('a', path.basename('b/c')));";
+    let output = runtime().eval_async(code).await.expect("eval");
+    assert_eq!(output.result.as_deref(), Some("c"));
+}
+
+#[tokio::test]
+async fn a_script_that_exports_runs_as_written() {
+    let output = run("export const x = 1;\nconsole.log(x);")
+        .await
+        .expect("eval");
+    assert_eq!(output.stdout, "1\n");
+}
+
+#[tokio::test]
+async fn a_runtime_error_is_reported_on_the_scripts_line() {
+    let error = run("const a = 1;\nnull.x;\na;").await.expect_err("throws");
+    assert!(error.to_string().contains("eval_script:3:"), "{error}");
+}
+
+#[tokio::test]
+async fn process_exit_ends_the_script_with_its_code() {
+    let output = run("console.log('a');\nprocess.exit(3);\nconsole.log('b');")
+        .await
+        .expect("eval");
+    assert_eq!((output.stdout.as_str(), output.exit_code), ("a\n", Some(3)));
+}
+
+#[tokio::test]
+async fn the_last_expression_of_a_script_that_exports_is_still_the_result() {
+    let output = run("export const x = 40;\nx + 2;").await.expect("eval");
+    assert_eq!(output.result.as_deref(), Some("42"));
+}
+
+struct Dependency;
+
+impl FsProxy for Dependency {
+    fn read_file(&self, _: &str) -> Result<Vec<u8>, String> {
+        Ok(b"console.log('dep'); export default 1;".to_vec())
+    }
+    fn write_file(&self, _: &str, _: &[u8]) -> Result<(), String> {
+        unreachable!()
+    }
+    fn list_dir(&self, _: &str) -> Result<Vec<String>, String> {
+        unreachable!()
+    }
+    fn stat(&self, _: &str) -> Result<(bool, bool, u64), String> {
+        unreachable!()
+    }
+    fn remove(&self, _: &str) -> Result<(), String> {
+        unreachable!()
+    }
+    fn rename(&self, _: &str, _: &str) -> Result<(), String> {
+        unreachable!()
+    }
+    fn exists(&self, _: &str) -> Result<bool, String> {
+        unreachable!()
+    }
+    fn mkdir(&self, _: &str) -> Result<(), String> {
+        unreachable!()
+    }
+}
+
+#[tokio::test]
+async fn an_imported_module_runs_once_however_many_candidates_were_compiled() {
+    let runtime = JsRuntime::with_options(
+        Arc::new(MemoryFs::new()),
+        Duration::from_secs(5),
+        None,
+        Some(Arc::new(Dependency)),
+    )
+    .expect("runtime");
+    // Only the last candidate compiles: it exports and does not end in an
+    // expression.
+    let output = runtime
+        .eval_async("import one from '/dep.js';\nexport const x = one;\nif (x) {\n}")
+        .await
+        .expect("eval");
+    assert_eq!(output.stdout, "dep\n");
 }
 
 #[derive(Default)]
