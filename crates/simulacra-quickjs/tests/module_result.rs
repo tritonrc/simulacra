@@ -69,6 +69,8 @@ async fn a_function_declared_on_the_last_line_stays_hoisted() {
         "function f() {}",
         "async function f() {}",
         "function* f() {}",
+        "function f() {} // helper",
+        "function f() { return 'http://x'; } /* helper */",
     ] {
         let output = run(&format!("console.log(typeof f);\n{declaration}"))
             .await
@@ -107,6 +109,9 @@ async fn return_works_at_the_top_level_and_in_nested_blocks() {
         ("Promise.resolve(6)", "6"),
         ("40 + 2 // answer", "42"),
         ("40 + 3; // answer", "43"),
+        ("40 + 4; // see http://x", "44"),
+        ("'a; // b'.includes(\"; // b\");", "true"),
+        ("'c; // d'.length; // e", "7"),
         ("'http://x'", "http://x"),
     ] {
         let output = run(body)

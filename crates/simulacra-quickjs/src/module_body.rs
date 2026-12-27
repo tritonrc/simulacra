@@ -15,11 +15,11 @@ const LOCAL: &str = "__simulacraLast__";
 pub(crate) fn module_candidates(code: &str) -> Vec<String> {
     let (imports, body) = code.split_at(leading_imports_end(code));
     let mut candidates = Vec::with_capacity(4);
-    if let Some(body) = capture_last_line(body, LOCAL) {
-        candidates.push(format!(
-            "{imports}{OPEN}let {LOCAL};{body}\nreturn {LOCAL};\n}})();"
-        ));
-    }
+    candidates.extend(
+        capture_last_line(body, LOCAL)
+            .into_iter()
+            .map(|body| format!("{imports}{OPEN}let {LOCAL};{body}\nreturn {LOCAL};\n}})();")),
+    );
     candidates.push(format!("{imports}{OPEN}{body}\n}})();"));
     // A script that exports cannot be a function body.
     candidates.extend(capture_last_line(code, RESULT));
@@ -56,7 +56,10 @@ fn leading_imports_end(code: &str) -> usize {
 
 /// Assigns the last line's value to `target`. An assignment rather than a
 /// `return`, which would cut short a braceless loop ending on that line.
-fn capture_last_line(body: &str, target: &str) -> Option<String> {
+///
+/// Telling a trailing comment from `//` in a string takes a parser, so this
+/// offers each reading, the intact line first, and leaves compiling to choose.
+fn capture_last_line(body: &str, target: &str) -> Vec<String> {
     let mut offset = 0;
     let mut last = None;
     for line in body.split_inclusive('\n') {
@@ -66,37 +69,48 @@ fn capture_last_line(body: &str, target: &str) -> Option<String> {
             && !trimmed.starts_with("import ")
             && !trimmed.starts_with("export ")
         {
-            last = Some((offset, line, trimmed));
+            last = Some((offset + line.len() - line.trim_start().len(), trimmed));
         }
         offset += line.len();
     }
-    let (offset, line, trimmed) = last?;
-    if is_function_declaration(trimmed) {
-        return None;
-    }
-    let start = offset + line.find(trimmed)?;
-    let expression = match trimmed.rsplit_once("//") {
-        Some((code, _)) if code.trim_end().ends_with(';') => code.trim_end(),
-        _ => trimmed,
-    }
-    .trim_end_matches(';');
-    // A comment left on the line must not swallow the closing parenthesis.
-    let close = if expression.contains("//") {
-        "\n);"
-    } else {
-        ");"
+    let Some((start, line)) = last else {
+        return Vec::new();
     };
-    Some(format!(
-        "{}{target} = ({expression}{close}{}",
-        &body[..start],
-        &body[start + trimmed.len()..]
-    ))
+    if is_function_declaration(line) {
+        return Vec::new();
+    }
+    let before_comments = line
+        .match_indices("//")
+        .map(|(at, _)| line[..at].trim_end())
+        .filter(|code| code.ends_with(';'));
+    std::iter::once(line)
+        .chain(before_comments)
+        .map(|expression| {
+            let expression = expression.trim_end_matches(';');
+            // A comment left on the line must not swallow the parenthesis.
+            let close = if expression.contains("//") {
+                "\n);"
+            } else {
+                ");"
+            };
+            format!(
+                "{}{target} = ({expression}{close}{}",
+                &body[..start],
+                &body[start + line.len()..]
+            )
+        })
+        .collect()
 }
 
 // Parenthesizing a declaration would compile, but unhoist the function.
 fn is_function_declaration(line: &str) -> bool {
     let line = line.strip_prefix("async ").unwrap_or(line);
     let declares = line.starts_with("function ") || line.starts_with("function*");
-    // `function f() {}()` is a call that continues the line above.
-    declares && line.trim_end_matches([';', ' ']).ends_with('}')
+    // `function f() {}()` is a call that continues the line above. A trailing
+    // comment does not make a declaration one.
+    let before = |comment| line.rsplit_once(comment).map_or(line, |(code, _)| code);
+    declares
+        && [line, before("//"), before("/*")]
+            .iter()
+            .any(|code| code.trim_end_matches([';', ' ']).ends_with('}'))
 }
