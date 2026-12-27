@@ -14,7 +14,7 @@ use tracing::Instrument;
 use super::JsRuntime;
 use super::host::install_tools;
 use crate::formatting::SharedCapture;
-use crate::module_body::module_candidates;
+use crate::module_body::{function_body, module_candidates};
 use crate::module_loading::{RemoteUrlSet, extract_module_loading_error};
 use crate::{JsError, JsHostApiProfile, JsOutput, install_workflow_api_restrictions};
 
@@ -327,7 +327,16 @@ impl JsRuntime {
             };
             match Module::declare(ctx.clone(), "eval_script", source).catch(ctx) {
                 Ok(module) => break module,
-                Err(caught) if candidates.peek().is_none() => {
+                Err(mut caught) if candidates.peek().is_none() => {
+                    // A `return` is not what is wrong with the script, and hides
+                    // what is: the error it has as a function body says that.
+                    if caught.to_string().contains("return not in a function")
+                        && let Err(as_body) =
+                            Module::declare(ctx.clone(), "eval_script", function_body(code))
+                                .catch(ctx)
+                    {
+                        caught = as_body;
+                    }
                     return Self::handle_error(caught, stdout_buf, exit_code_cell);
                 }
                 Err(_) => {}

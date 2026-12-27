@@ -20,11 +20,17 @@ pub(crate) fn module_candidates(code: &str) -> Vec<String> {
             .into_iter()
             .map(|body| format!("{imports}{OPEN}let {LOCAL};{body}\nreturn {LOCAL};\n}})();")),
     );
-    candidates.push(format!("{imports}{OPEN}{body}\n}})();"));
+    candidates.push(function_body(code));
     // A script that exports cannot be a function body.
     candidates.extend(capture_last_line(code, RESULT));
     candidates.push(code.to_string());
     candidates
+}
+
+/// The script with the code after its imports as a function body, unchanged.
+pub(crate) fn function_body(code: &str) -> String {
+    let (imports, body) = code.split_at(leading_imports_end(code));
+    format!("{imports}{OPEN}{body}\n}})();")
 }
 
 /// The byte offset just past the import declarations the script opens with.
@@ -62,29 +68,30 @@ fn leading_imports_end(code: &str) -> usize {
 fn capture_last_line(body: &str, target: &str) -> Vec<String> {
     let mut offset = 0;
     let mut last = None;
+    // The code line before the one being looked at.
+    let mut previous = "";
+    let mut continues = false;
     for line in body.split_inclusive('\n') {
         let trimmed = line.trim();
-        if !trimmed.is_empty()
-            && !trimmed.starts_with("//")
-            && !trimmed.starts_with("import ")
-            && !trimmed.starts_with("export ")
-        {
+        // What the line says once any comment it opens with is passed.
+        let code = &trimmed[skip_ws_and_comments(trimmed.as_bytes(), 0)..];
+        if !code.is_empty() && !trimmed.starts_with("import ") && !trimmed.starts_with("export ") {
             last = Some((offset + line.len() - line.trim_start().len(), trimmed));
+            continues = continues_the_line_above(previous, code);
+            previous = trimmed;
         }
         offset += line.len();
     }
     let Some((start, line)) = last else {
         return Vec::new();
     };
-    if is_function_declaration(line) {
+    if continues || is_function_declaration(line) {
         return Vec::new();
     }
-    let before_comments = line
-        .match_indices("//")
-        .map(|(at, _)| line[..at].trim_end())
-        .filter(|code| code.ends_with(';'));
-    std::iter::once(line)
-        .chain(before_comments)
+    readings(line)
+        .enumerate()
+        .filter(|(index, code)| *index == 0 || code.ends_with(';'))
+        .map(|(_, code)| code)
         .map(|expression| {
             let expression = expression.trim_end_matches(';');
             // A comment left on the line must not swallow the parenthesis.
@@ -102,15 +109,37 @@ fn capture_last_line(body: &str, target: &str) -> Vec<String> {
         .collect()
 }
 
+/// The line as written, then the code left of each place a trailing comment may
+/// start. A `/*` with code after its comment does not start one.
+fn readings(line: &str) -> impl Iterator<Item = &str> {
+    let trails = |at: &usize| {
+        line[at + 2..]
+            .find("*/")
+            .is_some_and(|end| at + 2 + end + 2 == line.len())
+    };
+    let block = line.match_indices("/*").map(|(at, _)| at).filter(trails);
+    std::iter::once(line).chain(
+        line.match_indices("//")
+            .map(|(at, _)| at)
+            .chain(block)
+            .map(|at| line[..at].trim_end()),
+    )
+}
+
+// No semicolon is inserted before these, so taking the line on its own would
+// cut a statement in two and change what the script does.
+fn continues_the_line_above(previous: &str, line: &str) -> bool {
+    // `previous` may carry a comment. A `}` may close an object, not a statement.
+    let ended = previous.is_empty() || readings(previous).any(|code| code.ends_with([';', '{']));
+    !ended && line.starts_with(['+', '-', '*', '/', '(', '[', '`'])
+}
+
 // Parenthesizing a declaration would compile, but unhoist the function.
 fn is_function_declaration(line: &str) -> bool {
-    let line = line.strip_prefix("async ").unwrap_or(line);
-    let declares = line.starts_with("function ") || line.starts_with("function*");
+    let code = &line[skip_ws_and_comments(line.as_bytes(), 0)..];
+    let code = code.strip_prefix("async ").unwrap_or(code);
+    let declares = code.starts_with("function ") || code.starts_with("function*");
     // `function f() {}()` is a call that continues the line above. A trailing
-    // comment does not make a declaration one.
-    let before = |comment| line.rsplit_once(comment).map_or(line, |(code, _)| code);
-    declares
-        && [line, before("//"), before("/*")]
-            .iter()
-            .any(|code| code.trim_end_matches([';', ' ']).ends_with('}'))
+    // comment, which may hold a marker of its own, does not make it one.
+    declares && readings(line).any(|code| code.trim_end_matches([';', ' ']).ends_with('}'))
 }

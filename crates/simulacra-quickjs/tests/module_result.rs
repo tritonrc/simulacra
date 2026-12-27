@@ -70,6 +70,8 @@ async fn a_function_declared_on_the_last_line_stays_hoisted() {
         "async function f() {}",
         "function* f() {}",
         "function f() {} // helper",
+        "/** Doc. */ async function f() {}",
+        "function f() {} // https://example.org",
         "function f() { return 'http://x'; } /* helper */",
     ] {
         let output = run(&format!("console.log(typeof f);\n{declaration}"))
@@ -109,6 +111,17 @@ async fn return_works_at_the_top_level_and_in_nested_blocks() {
         ("Promise.resolve(6)", "6"),
         ("40 + 2 // answer", "42"),
         ("40 + 3; // answer", "43"),
+        ("40 + 5; /* answer */", "45"),
+        ("return 60\n  /* less */ - 5;", "55"),
+        ("56;\n/* done */", "56"),
+        ("console.log(1); /* then */ return 51;", "51"),
+        ("/*\n * Normalize.\n */\nreturn 53;", "53"),
+        ("console.log(1); /* a */ return 52; /* b */", "52"),
+        ("const n = 40; // note\n[n + 8][0];", "48"),
+        ("return {\n  k: 49\n}\n['k'];", "49"),
+        ("return { ok: 50 }\n  ['ok'];", "50"),
+        ("return 40\n  + 6;", "46"),
+        ("const a = 40\n  + 7;\nreturn a;", "47"),
         ("40 + 4; // see http://x", "44"),
         ("'a; // b'.includes(\"; // b\");", "true"),
         ("'c; // d'.length; // e", "7"),
@@ -209,6 +222,22 @@ async fn an_imported_module_runs_once_however_many_candidates_were_compiled() {
         .await
         .expect("eval");
     assert_eq!(output.stdout, "dep\n");
+}
+
+#[tokio::test]
+async fn a_top_level_return_does_not_hide_a_later_syntax_error() {
+    let error = run("if (!path) return;\nconst x = ;")
+        .await
+        .expect_err("must not parse");
+    let message = error.to_string();
+    assert!(message.contains("eval_script:3:11"), "{message}");
+}
+
+#[tokio::test]
+async fn an_unfinished_comment_is_an_error_and_not_a_panic() {
+    for body in ["1;\n/*", "1; /*/", "/*"] {
+        run(body).await.expect_err(body);
+    }
 }
 
 #[derive(Default)]
