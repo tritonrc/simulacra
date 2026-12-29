@@ -273,19 +273,22 @@ impl crate::TaskFactory for AgentTaskFactory {
             };
             // Awaited here, in the child's own task, so a slow host environment
             // delays only this child and never the supervisor that spawned it.
-            let (vfs, file_presenter, provided_skills) = match &child_environment_provider {
-                Some(provide) => {
-                    let environment = provide(&spawn_config).await?;
-                    (
-                        environment.vfs,
-                        environment.file_presenter,
-                        environment.skills,
-                    )
-                }
-                None => (vfs, None, None),
-            };
+            let (vfs, file_presenter, provided_skills, proc_files) =
+                match &child_environment_provider {
+                    Some(provide) => {
+                        let environment = provide(&spawn_config).await?;
+                        (
+                            environment.vfs,
+                            environment.file_presenter,
+                            environment.skills,
+                            environment.proc_files,
+                        )
+                    }
+                    None => (vfs, None, None, HostProcFiles::new()),
+                };
             let child_env = build_child_environment(ChildEnvironmentSpec {
                 inherited_vfs: vfs,
+                proc_files,
                 file_presenter,
                 inherited_journal: journal,
                 spawn_config: &spawn_config,

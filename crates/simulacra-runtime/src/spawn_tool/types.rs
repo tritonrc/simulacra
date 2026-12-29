@@ -29,6 +29,9 @@ pub struct ChildFsEnvironment {
     /// ACP children never ask the provider, so this is native-only. Existing
     /// constructors keep today's behaviour with `skills: None`.
     pub skills: Option<Vec<String>>,
+    /// Files the host adds to this child's `/proc`. A name `/proc` already
+    /// uses fails the spawn.
+    pub proc_files: HostProcFiles,
 }
 
 pub type ChildEnvironmentProvider = Arc<
