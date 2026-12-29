@@ -245,8 +245,6 @@ impl HttpClient for ReqwestClient {
 
 // ── AnthropicProvider ──────────────────────────────────────────────
 
-const ANTHROPIC_VERSION: &str = "2023-06-01";
-
 /// Anthropic API provider.
 pub struct AnthropicProvider {
     api_key: String,
@@ -345,7 +343,10 @@ impl AnthropicProvider {
     fn headers(&self, request: &api_types::ApiRequest<'_>) -> Vec<(String, String)> {
         let mut headers = vec![
             ("x-api-key".to_owned(), self.api_key.clone()),
-            ("anthropic-version".to_owned(), ANTHROPIC_VERSION.to_owned()),
+            (
+                "anthropic-version".to_owned(),
+                super::ANTHROPIC_VERSION.to_owned(),
+            ),
             ("content-type".to_owned(), "application/json".to_owned()),
         ];
         let mut betas = Vec::new();

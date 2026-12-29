@@ -22,15 +22,25 @@ thread_local! {
 }
 
 pub fn install() {
+    install_with_trace_target(None);
+}
+
+pub fn install_with_trace_target(target: Option<&str>) {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
         opentelemetry::global::set_meter_provider(TestMeter);
-        tracing_subscriber::fmt()
+        let subscriber = tracing_subscriber::fmt()
             .with_ansi(false)
             .without_time()
             .with_span_events(FmtSpan::CLOSE)
-            .with_writer(|| Writer)
-            .init();
+            .with_writer(|| Writer);
+        if let Some(target) = target {
+            subscriber
+                .with_env_filter(format!("info,{target}=trace"))
+                .init();
+        } else {
+            subscriber.init();
+        }
     });
 }
 

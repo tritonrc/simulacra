@@ -4,11 +4,13 @@ mod api_types;
 mod cache_breakpoints;
 mod client;
 mod edited_history;
-mod endpoint;
+pub(crate) mod endpoint;
 mod mid_system;
 mod output_cap;
 pub(crate) mod policy;
 mod stream_error;
+
+pub(crate) const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 pub use cache_breakpoints::cache_breakpoint_before;
 pub use client::AnthropicProvider;
