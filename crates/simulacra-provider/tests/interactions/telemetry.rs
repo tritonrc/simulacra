@@ -96,14 +96,32 @@ async fn each_unsendable_tool_image_becomes_safe_text_and_one_warning() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn buffered_forced_and_streamed_calls_record_final_telemetry() {
+    const ID_MARKER: &str = "s088-private-interaction-id";
+    const MODEL_MARKER: &str = "s088-private-gemini-model";
+    let id = format!("v1_{ID_MARKER}_{KEY}");
+    let actual_model = format!("gemini-sk-{MODEL_MARKER}");
+    let private_metadata = |mut interaction: Value| {
+        interaction["id"] = json!(id);
+        interaction["model"] = json!(actual_model);
+        interaction
+    };
     native_telemetry::install();
-    let response = interaction("completed", vec![text_step("model_output", "hello")]);
+    let response = private_metadata(interaction(
+        "completed",
+        vec![text_step("model_output", "hello")],
+    ));
     let fake = upstream(response.clone());
-    let forced = upstream(interaction(
+    let forced = upstream(private_metadata(interaction(
         "requires_action",
         vec![call("a", "lookup", json!({"q":"one"}))],
-    ));
-    let streamed = FakeHttpClient::new(stream::canned_turn(response));
+    )));
+    let created = json!({
+        "event_type": "interaction.created",
+        "interaction": {"id": id, "model": actual_model, "status": "in_progress"}
+    });
+    let mut sse = format!("event: interaction.created\ndata: {created}\n\n").into_bytes();
+    sse.extend(stream::canned_turn(response).body);
+    let streamed = FakeHttpClient::new(CannedResponse::sse(sse));
     let rejected = FakeHttpClient::new(CannedResponse::json(503, json!({"error":{"message":KEY}})));
     let reference: ModelRef = format!("gemini/{TELEMETRY_MODEL}").parse().unwrap();
     let model = reference.bind(KEY).unwrap();
@@ -136,13 +154,17 @@ async fn buffered_forced_and_streamed_calls_record_final_telemetry() {
         })
         .await;
         let request = fake.first_request();
+        assert_eq!(fake.requests.lock().unwrap().len(), 1, "{mode}");
         assert_eq!(request.path, "/v1/interactions");
+        assert_eq!(request.headers["x-goog-api-key"], KEY);
         let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["model"], TELEMETRY_MODEL, "{mode}");
+        assert_eq!(body["stream"] == true, mode == "streamed", "{mode}");
         assert_eq!(body["generation_config"]["max_output_tokens"], 19, "{mode}");
         assert_eq!(spent(&budget), before, "{mode}");
-        let logs = recorded.logs();
-        assert!(!logs.contains(KEY), "{mode}");
         if mode == "error" {
+            let logs = recorded.logs();
+            assert!(!logs.contains(KEY), "{mode}");
             assert!(matches!(result, Err(ProviderError::ServerError(_))));
             assert!(
                 logs.contains("error.type") || logs.contains("error_type"),
@@ -151,11 +173,30 @@ async fn buffered_forced_and_streamed_calls_record_final_telemetry() {
             continue;
         }
         let reply = result.unwrap();
-        recorded.assert_usage(
-            "gemini",
-            TELEMETRY_MODEL,
-            [20, 7, 7],
-            reply.finish_reason.as_raw(),
+        assert_eq!(
+            reply.provider_response_id.as_deref(),
+            Some(id.as_str()),
+            "{mode}"
         );
+        assert_eq!(reply.model, actual_model, "{mode}");
+        assert_eq!(reply.token_usage.total(), 27, "{mode}");
+        let finish = if mode == "forced" {
+            assert_eq!(
+                body["generation_config"]["tool_choice"],
+                json!({"allowed_tools":{"mode":"any","tools":["lookup"]}})
+            );
+            let [tool] = reply.message.tool_calls.as_slice() else {
+                panic!("expected one forced lookup call");
+            };
+            assert_eq!(tool.name, "lookup");
+            assert_eq!(tool.arguments, json!({"q":"one"}));
+            FinishReason::ToolUse
+        } else {
+            assert_eq!(reply.message.content, "hello", "{mode}");
+            FinishReason::EndTurn
+        };
+        assert_eq!(reply.finish_reason, finish, "{mode}");
+        recorded.assert_usage("gemini", TELEMETRY_MODEL, [20, 7, 7], finish.as_raw());
+        recorded.assert_response_metadata_private(&[KEY, ID_MARKER, MODEL_MARKER], mode);
     }
 }

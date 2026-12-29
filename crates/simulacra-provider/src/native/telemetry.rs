@@ -20,8 +20,6 @@ pub(super) fn span(provider: &'static str, model: &str) -> Span {
         "gen_ai.provider.name" = provider,
         "gen_ai.usage.input_tokens" = Empty,
         "gen_ai.usage.output_tokens" = Empty,
-        "gen_ai.response.id" = Empty,
-        "gen_ai.response.model" = Empty,
         "gen_ai.response.finish_reasons" = Empty,
         "server.address" = Empty,
         "server.port" = Empty,
@@ -74,12 +72,9 @@ pub(super) fn record(provider: &'static str, model: &str, attempt: Attempt, resu
     }
 
     let Ok(reply) = result else { return };
-    span.record("gen_ai.response.model", reply.model.as_str());
+    // The response ID and returned model can echo secrets. Only the caller receives them.
     if let Ok(reasons) = serde_json::to_string(&[reply.finish_reason.as_raw()]) {
         span.record("gen_ai.response.finish_reasons", reasons.as_str());
-    }
-    if let Some(id) = &reply.provider_response_id {
-        span.record("gen_ai.response.id", id.as_str());
     }
     tracing::info!(
         gen_ai.usage.input_tokens = input,

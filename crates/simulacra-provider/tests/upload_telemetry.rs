@@ -7,7 +7,7 @@ mod support;
 
 use std::time::Duration;
 
-use native_telemetry::{capture, install_with_trace_target};
+use native_telemetry::{capture, install};
 use serde_json::json;
 use simulacra_provider::{ModelRef, ProviderFileError::*};
 use support::{CannedResponse, FakeHttpClient};
@@ -23,7 +23,7 @@ async fn upload_signals_report_bounded_outcomes_without_private_data() {
     const QUERY_VALUE: &str = "s078-telemetry-private-query";
     const ID: &str = "file_s078_telemetry_private";
 
-    install_with_trace_target(Some("simulacra_provider"));
+    install();
     let refused = TcpSocket::new_v4().unwrap();
     refused.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let invalid_name = format!("{NAME}\n");
