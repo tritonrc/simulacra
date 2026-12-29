@@ -23,6 +23,7 @@ include!("subagent_spawn/child_cell_identity.rs");
 include!("subagent_spawn/child_provider_identity.rs");
 include!("subagent_spawn/child_environment_provider.rs");
 include!("subagent_spawn/child_environment_skills.rs");
+include!("subagent_spawn/child_proc_files.rs");
 
 #[path = "support/s066.rs"]
 mod s066;

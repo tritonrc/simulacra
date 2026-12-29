@@ -42,7 +42,7 @@ use simulacra_types::{
     AgentId, CapabilityToken, ContextStrategy, JournalStorage, Message, NetworkPermission,
     PathPattern, Provider, ResourceBudget, ToolDefinition, ToolError, VirtualFs,
 };
-use simulacra_vfs::{HookLister, ProcFs, ProcState, ToolLister};
+use simulacra_vfs::{HookLister, HostProcFiles, ProcFs, ProcState, ToolLister};
 
 use crate::exit_reason::exit_reason_to_snake_case;
 use crate::supervisor::{

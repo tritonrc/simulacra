@@ -7,6 +7,7 @@ pub(super) struct ChildSpawnToolSpec {
 
 pub(super) struct ChildEnvironmentSpec<'a> {
     pub(super) inherited_vfs: Arc<dyn VirtualFs>,
+    pub(super) proc_files: HostProcFiles,
     pub(super) file_presenter: Option<Arc<dyn simulacra_tool::FilePresenter>>,
     pub(super) inherited_journal: Arc<dyn JournalStorage>,
     pub(super) spawn_config: &'a SpawnConfig,
@@ -47,7 +48,9 @@ pub(super) fn build_child_environment(
             pipeline: spec.pipeline.clone(),
         },
         Arc::clone(&spec.budget),
-    );
+        spec.proc_files.clone(),
+    )
+    .map_err(|error| simulacra_types::ToolError::ExecutionFailed(error.to_string()))?;
     let immediate_parent_sink = spec
         .parent_sink
         .immediate_parent_sink(&spec.spawn_config.parent_id)

@@ -78,7 +78,14 @@ pub(super) fn child_proc_runtime(
     spec: ChildProcSpec,
 ) -> ChildProcRuntime {
     let budget = Arc::new(Mutex::new(spec.budget.clone()));
-    child_proc_runtime_with_budget(inherited_vfs, inherited_journal, spec, budget)
+    child_proc_runtime_with_budget(
+        inherited_vfs,
+        inherited_journal,
+        spec,
+        budget,
+        HostProcFiles::new(),
+    )
+    .expect("no host files to refuse")
 }
 
 pub(super) fn child_proc_runtime_with_budget(
@@ -86,7 +93,8 @@ pub(super) fn child_proc_runtime_with_budget(
     inherited_journal: Arc<dyn JournalStorage>,
     spec: ChildProcSpec,
     budget: Arc<Mutex<ResourceBudget>>,
-) -> ChildProcRuntime {
+    proc_files: HostProcFiles,
+) -> Result<ChildProcRuntime, simulacra_types::VfsError> {
     let turn = Arc::new(AtomicU64::new(0));
     let journal_entries = Arc::new(AtomicU64::new(0));
     let tools = RuntimeSharedToolList::default();
@@ -104,17 +112,18 @@ pub(super) fn child_proc_runtime_with_budget(
         hooks: Arc::new(RuntimePipelineHookLister(spec.pipeline)),
         turn: Arc::clone(&turn),
     });
-    let vfs: Arc<dyn VirtualFs> = Arc::new(ProcFs::new(inherited_vfs, state));
+    let vfs: Arc<dyn VirtualFs> =
+        Arc::new(ProcFs::new(inherited_vfs, state).with_host_files(proc_files)?);
     let journal: Arc<dyn JournalStorage> = Arc::new(CountingJournalStorage::new(
         inherited_journal,
         Arc::clone(&journal_entries),
     ));
 
-    ChildProcRuntime {
+    Ok(ChildProcRuntime {
         vfs,
         journal,
         budget,
         turn,
         tools,
-    }
+    })
 }

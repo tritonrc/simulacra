@@ -28,7 +28,7 @@ pub use notifying::NotifyingFsLayer;
 pub use overlay::OverlayFs;
 pub use path::normalize as normalize_path;
 pub use prefix_mount::PrefixMountFs;
-pub use procfs::{HookLister, ProcFs, ProcState, ToolLister};
+pub use procfs::{HookLister, HostProcFile, HostProcFiles, ProcFs, ProcState, ToolLister};
 pub use readonly_path_guard::ReadOnlyPathGuard;
 pub use servicefs::{IntegrationLister, ServiceFs};
 pub use simulacra_types::{VfsEvent, VfsWatcher};

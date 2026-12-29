@@ -10,6 +10,8 @@
 //!   time from [`ProcState`] — no caching.
 //! - All writes/removes/mkdir on `/proc/**` (except `/proc/mailbox/`) return
 //!   [`VfsError::PermissionDenied`].
+//! - A host may add files of its own ([`ProcFs::with_host_files`]), read-only
+//!   like the rest. No other `/proc` name is looked up in the inner VFS.
 //! - `/proc/mailbox/**` reads and writes are delegated to the inner VFS.
 //! - The atomic calls (`write_if`, `rename`, `apply_batch`) follow the same
 //!   split: any touched path under the read-only part of `/proc` is refused
@@ -31,16 +33,29 @@ use crate::atomic_paths::{self, normalize_mutations};
 use crate::path::normalize;
 
 mod atomic;
+mod host;
 mod state;
 mod values;
 
 use values::{agent_value, budget_value, capabilities_value, session_value};
 
+pub use host::{HostProcFile, HostProcFiles};
 pub use state::{HookLister, ProcFs, ProcState, ToolLister};
 
 // ---------------------------------------------------------------------------
 // Path classification helpers
 // ---------------------------------------------------------------------------
+
+/// The entries `/proc` always has.
+const PROC_ENTRIES: [&str; 7] = [
+    "agent",
+    "budget",
+    "capabilities",
+    "hooks",
+    "mailbox",
+    "session",
+    "tools",
+];
 
 /// Returns `true` if `path` is under `/proc/` (or exactly `/proc`).
 fn is_proc(path: &str) -> bool {
@@ -69,21 +84,7 @@ fn proc_tail(path: &str) -> Option<&str> {
 // ---------------------------------------------------------------------------
 
 fn proc_list_dir(state: &ProcState, path: &str) -> Result<Vec<String>, VfsError> {
-    let tail = match proc_tail(path) {
-        None => {
-            // "/proc" itself
-            return Ok(vec![
-                "agent".to_string(),
-                "budget".to_string(),
-                "capabilities".to_string(),
-                "hooks".to_string(),
-                "mailbox".to_string(),
-                "session".to_string(),
-                "tools".to_string(),
-            ]);
-        }
-        Some(t) => t,
-    };
+    let tail = proc_tail(path).unwrap_or_default();
 
     match tail {
         "agent" => Ok(vec![
@@ -240,9 +241,14 @@ impl<V: VirtualFs> VirtualFs for ProcFs<V> {
         }
 
         if is_proc(path) {
-            let category = proc_tail(path)
-                .and_then(|t| t.split('/').next())
-                .unwrap_or("proc");
+            let host_file = self.host_file(path);
+            let category = match host_file {
+                // One label for all of them: a host picks the names.
+                Some(_) => "host",
+                None => proc_tail(path)
+                    .and_then(|t| t.split('/').next())
+                    .unwrap_or("proc"),
+            };
 
             let _span = info_span!(
                 "simulacra_procfs_read",
@@ -251,7 +257,10 @@ impl<V: VirtualFs> VirtualFs for ProcFs<V> {
             )
             .entered();
 
-            let result = proc_read(&self.state, path);
+            let result = match host_file {
+                Some(file) => file.read(),
+                None => proc_read(&self.state, path),
+            };
             match &result {
                 Ok(bytes) => {
                     debug!(
@@ -301,11 +310,11 @@ impl<V: VirtualFs> VirtualFs for ProcFs<V> {
         let path = path.as_str();
 
         if is_mailbox(path) {
-            return self.inner.exists(path);
+            return path == "/proc/mailbox" || self.inner.exists(path);
         }
 
         if is_proc(path) {
-            return proc_exists(&self.state, path);
+            return self.host_file(path).is_some() || proc_exists(&self.state, path);
         }
 
         self.inner.exists(path)
@@ -327,6 +336,9 @@ impl<V: VirtualFs> VirtualFs for ProcFs<V> {
         if is_proc(path) {
             let _span =
                 info_span!("simulacra_procfs_list_dir", "simulacra.procfs.path" = path).entered();
+            if path == "/proc" {
+                return Ok(self.root_entries());
+            }
             return proc_list_dir(&self.state, path);
         }
 
@@ -368,10 +380,17 @@ impl<V: VirtualFs> VirtualFs for ProcFs<V> {
         let path = path.as_str();
 
         if is_mailbox(path) {
-            return self.inner.metadata(path);
+            return match self.inner.metadata(path) {
+                // `/proc` always lists the mailbox, written to or not.
+                Err(VfsError::NotFound(_)) if path == "/proc/mailbox" => Ok(FsMetadata::dir()),
+                other => other,
+            };
         }
 
         if is_proc(path) {
+            if self.host_file(path).is_some() {
+                return Ok(FsMetadata::file(0));
+            }
             return proc_metadata(&self.state, path);
         }
 

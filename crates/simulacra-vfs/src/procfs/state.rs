@@ -3,6 +3,8 @@ use std::time::Instant;
 
 use simulacra_types::{CapabilityToken, ResourceBudget, VirtualFs};
 
+use super::HostProcFiles;
+
 /// Provides tool names and compact-JSON definitions for `/proc/tools/`.
 pub trait ToolLister: Send + Sync + 'static {
     /// All tool names, in any order. ProcFs will sort them.
@@ -37,11 +39,16 @@ pub struct ProcState {
 pub struct ProcFs<V: VirtualFs> {
     pub(super) inner: V,
     pub(super) state: Arc<ProcState>,
+    pub(super) host: HostProcFiles,
 }
 
 impl<V: VirtualFs> ProcFs<V> {
     /// Wrap `inner` with a `/proc` layer backed by `state`.
     pub fn new(inner: V, state: Arc<ProcState>) -> Self {
-        Self { inner, state }
+        Self {
+            inner,
+            state,
+            host: HostProcFiles::new(),
+        }
     }
 }

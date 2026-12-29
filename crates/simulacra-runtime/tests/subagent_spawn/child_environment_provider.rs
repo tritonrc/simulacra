@@ -17,6 +17,7 @@ mod child_environment_provider {
             Some(child_env_provider(move |spawn| {
                 asked_for_hook.lock().unwrap().push(spawn.agent_id.clone());
                 Ok(simulacra_runtime::ChildFsEnvironment {
+                    proc_files: Default::default(),
                     vfs: child_env_vfs_with_marker(&child_env_marker_for(spawn)),
                     skills: None,
                     file_presenter: None,
@@ -58,6 +59,7 @@ mod child_environment_provider {
         let harness = child_env_harness(
             Some(child_env_provider(move |_spawn| {
                 Ok(simulacra_runtime::ChildFsEnvironment {
+                    proc_files: Default::default(),
                     vfs: child_env_vfs_with_marker("raw bytes"),
                     skills: None,
                     file_presenter: Some(
@@ -146,6 +148,7 @@ mod child_environment_provider {
                 },
                 |spawn| {
                     Ok(simulacra_runtime::ChildFsEnvironment {
+                        proc_files: Default::default(),
                         vfs: child_env_vfs_with_marker(&child_env_marker_for(spawn)),
                         skills: None,
                         file_presenter: None,
@@ -204,6 +207,7 @@ mod child_environment_provider {
                     .unwrap()
                     .insert(spawn.agent_id.0.clone(), Arc::clone(&presenter));
                 Ok(simulacra_runtime::ChildFsEnvironment {
+                    proc_files: Default::default(),
                     vfs: child_env_vfs_with_marker(&child_env_marker_for(spawn)),
                     skills: None,
                     file_presenter: Some(presenter as Arc<dyn simulacra_tool::FilePresenter>),
@@ -258,6 +262,7 @@ mod child_environment_provider {
         let harness = child_env_harness(
             Some(child_env_provider(move |_spawn| {
                 Ok(simulacra_runtime::ChildFsEnvironment {
+                    proc_files: Default::default(),
                     vfs: child_env_vfs_with_marker("png bytes"),
                     skills: None,
                     file_presenter: Some(
@@ -288,6 +293,7 @@ mod child_environment_provider {
         let harness = child_env_harness_with_script(
             Some(child_env_provider(move |_spawn| {
                 Ok(simulacra_runtime::ChildFsEnvironment {
+                    proc_files: Default::default(),
                     vfs: Arc::clone(&host_vfs_for_hook),
                     skills: None,
                     file_presenter: None,

@@ -97,6 +97,7 @@ paths_write = ["/workspace/**"]
             skills_config(placement_skills, capability_line),
             Some(child_env_provider(move |_spawn| {
                 Ok(simulacra_runtime::ChildFsEnvironment {
+                    proc_files: Default::default(),
                     vfs: Arc::clone(&shelf_vfs),
                     file_presenter: None,
                     skills: answer.clone(),

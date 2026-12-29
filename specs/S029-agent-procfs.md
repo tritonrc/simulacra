@@ -24,6 +24,7 @@ Mount a virtual `/proc` directory in the agent's VFS that exposes runtime state 
 - `/proc/session/` — session metadata (id, uptime_ms, journal_entries)
 - `/proc/hooks/` — registered hook names per event type
 - `/proc/mailbox/` — writable directory for agent-produced artifacts (delegated to inner VFS)
+- `/proc/<name>` — read-only files a host registers, for state only the host knows (such as spend)
 - Integration into `AgentCell` composition (ProcFs wraps the existing VFS stack)
 
 **Out of scope:**
@@ -72,6 +73,7 @@ pub struct ProcState {
 
 Path routing:
 - `/proc/mailbox/**` — delegated to inner VFS (read + write)
+- `/proc/<name>` registered with `with_host_files` — the host's reader, called on each read (read-only)
 - `/proc/**` (all other) — intercepted by ProcFs handlers (read-only)
 - Everything else — delegated to inner VFS unchanged
 
@@ -415,6 +417,17 @@ Writes to `/proc/mailbox/**` follow normal VFS write paths: capability check (pa
 - [x] `exists("/proc/nonexistent")` returns false.
 - [x] `metadata("/proc/agent")` returns directory metadata.
 - [x] `metadata("/proc/agent/id")` returns file metadata with correct size.
+
+### Host files
+
+- [x] A registered host file is read, listed and stat'd under `/proc` by any spelling that normalises to it.
+- [x] Stat and listing do not call the host's reader; stat reports size 0.
+- [x] A host reader's error keeps its kind.
+- [x] A `/proc` name neither computed nor registered is `NotFound` even when the inner VFS holds it, or is itself a `ProcFs` that computes it.
+- [x] A name `/proc` already uses, or that is not one segment, is refused at registration; for a native child that fails the spawn.
+- [x] Every mutation touching a host file is refused before the inner VFS is called.
+- [x] A native child reads the files its `ChildFsEnvironment` carries with `file_read` and from `js_exec`, under its own `paths_read`.
+- [x] `metadata("/proc/mailbox")` is a directory before anything is written, so the `list_dir` tool works on `/proc`.
 
 ### Unknown paths
 
