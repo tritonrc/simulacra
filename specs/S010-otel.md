@@ -119,7 +119,7 @@ Severity: `WARN`
 | Capability denied | `WARN` | Operation, reason, agent |
 | Agent spawned | `INFO` | Agent name, parent, capabilities |
 | Agent completed | `INFO` | Agent name, exit reason, token total |
-| Agent restarted | `WARN` | Agent name, restart strategy, failure reason |
+| Agent restarted | `WARN` | Agent name, restart strategy. Automatic retries include `error_category` and `retry_count` per [S087](S087-restart-diagnostics.md). Direct `handle_failure` calls include the caller’s `failure_reason`. |
 | Replay divergence | `ERROR` | Expected entry kind, actual entry kind, journal position |
 | MCP connection failed | `WARN` | Server name, error |
 | Schema version mismatch | `ERROR` | Expected version, found version |

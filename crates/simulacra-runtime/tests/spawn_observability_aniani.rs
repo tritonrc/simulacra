@@ -3,7 +3,7 @@
 //! Live, per-run S060 observability acceptance check against local Aniani.
 //!
 //! Run with:
-//! `cargo test -p simulacra-runtime --features spawn --test s060_slice4_aniani -- --ignored --nocapture`
+//! `cargo test -p simulacra-runtime --features spawn --test spawn_observability_aniani -- --ignored --nocapture`
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -485,6 +485,7 @@ impl Provider for ChildProvider {
 
 struct FailingChildProvider {
     error: String,
+    calls: Arc<AtomicU64>,
 }
 
 impl Provider for FailingChildProvider {
@@ -496,7 +497,10 @@ impl Provider for FailingChildProvider {
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<ProviderResponse, ProviderError>> + Send + 'a>,
     > {
-        Box::pin(async move { Err(ProviderError::Other(self.error.clone())) })
+        Box::pin(async move {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Err(ProviderError::Other(self.error.clone()))
+        })
     }
 }
 
@@ -800,6 +804,8 @@ async fn s060_a42_live_run_exports_native_and_acp_telemetry_without_secret_label
     let failure_journal = Arc::new(InMemoryJournalStorage::new());
     let provider_error = format!("provider failure {secret}");
     let provider_error_for_factory = provider_error.clone();
+    let provider_calls = Arc::new(AtomicU64::new(0));
+    let provider_calls_for_factory = Arc::clone(&provider_calls);
     let failure_factory = Arc::new(AgentTaskFactory {
         config: s060_config(),
         provider_kind: ProviderKind::Anthropic,
@@ -816,6 +822,7 @@ async fn s060_a42_live_run_exports_native_and_acp_telemetry_without_secret_label
         child_provider_factory: Some(Arc::new(move |_spawn, _kind, _model| {
             Ok(Box::new(FailingChildProvider {
                 error: provider_error_for_factory.clone(),
+                calls: Arc::clone(&provider_calls_for_factory),
             }) as Box<dyn Provider>)
         })),
         child_environment_provider: None,
@@ -879,11 +886,17 @@ async fn s060_a42_live_run_exports_native_and_acp_telemetry_without_secret_label
         .await
         .expect("native provider failure should settle through join");
     assert_eq!(failure_terminal["status"], "failed");
+    assert_eq!(provider_calls.load(Ordering::Relaxed), 1);
+    let message = failure_terminal["message"]
+        .as_str()
+        .expect("failed child should return a terminal message");
     assert!(
-        failure_terminal["message"]
-            .as_str()
-            .is_some_and(|message| message.contains(&provider_error)),
-        "the terminal result must prove the real Provider::chat failure occurred"
+        !message.contains(&provider_error),
+        "the terminal message must omit the raw provider error"
+    );
+    assert_eq!(
+        message,
+        "The provider call failed. Check the provider configuration."
     );
     drop(failure_spawn);
     drop(failure_join);

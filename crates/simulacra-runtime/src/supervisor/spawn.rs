@@ -533,8 +533,10 @@ impl AgentSupervisor {
                 let err_for_return = match &result {
                     Ok(_) => None,
                     Err(e) => Some(RuntimeError::Session(format!(
-                        "child {} (placement={}) failed immediately: {e}",
-                        agent_id.0, result_context.placement
+                        "child {} (placement={}) failed immediately: {}",
+                        agent_id.0,
+                        result_context.placement,
+                        child_error_for_parent(e)
                     ))),
                 };
                 let _after_hook_outcome = factory.after_spawn(&config, &result);
@@ -547,7 +549,7 @@ impl AgentSupervisor {
                     status: status_from_spawn_result(&finalized),
                     elapsed_ms: result_context.spawn_start.elapsed().as_millis() as u64,
                     tool_uses: finalized.as_ref().map(count_tool_uses).unwrap_or(0),
-                    result: finalized.map_err(|err| err.to_string()),
+                    result: finalized.map_err(|err| child_error_for_parent(&err)),
                 };
                 Self::record_child_terminal_result(&self.child_results, terminal);
                 lock_mutex(&self.cancellation_tokens, "cancellation_tokens").remove(&agent_id);
@@ -600,7 +602,7 @@ impl AgentSupervisor {
                     status: status_from_spawn_result(&result),
                     elapsed_ms: result_context.spawn_start.elapsed().as_millis() as u64,
                     tool_uses: result.as_ref().map(count_tool_uses).unwrap_or(0),
-                    result: result.map_err(|err| err.to_string()),
+                    result: result.map_err(|err| child_error_for_parent(&err)),
                 };
                 Self::record_child_terminal_result(&child_results, terminal);
                 lock_mutex(&cancellation_tokens, "cancellation_tokens")
@@ -743,7 +745,7 @@ impl AgentSupervisor {
                 context.activity_sink.emit(ActivityEvent::ChildFinished {
                     child_id: context.agent_id.0.clone(),
                     placement: context.placement.clone(),
-                    exit_reason: format!("Error: {err}"),
+                    exit_reason: format!("Error: {}", child_error_for_parent(&err)),
                     duration_ms,
                     tool_uses: 0,
                     token_count: 0,
@@ -762,11 +764,26 @@ impl AgentSupervisor {
     }
 }
 
+/// Parent agents may see the result. Replace the entire provider diagnostic,
+/// including any ACP wrappers, but preserve other errors as originally reported.
+pub(super) fn child_error_for_parent(error: &RuntimeError) -> String {
+    let mut cause = error;
+    while let RuntimeError::AcpChildRuntime { source } = cause {
+        cause = source;
+    }
+    match cause {
+        RuntimeError::Provider(provider) => {
+            simulacra_provider::provider_failure(provider).to_string()
+        }
+        _ => error.to_string(),
+    }
+}
+
 /// Maps child failures to S060's bounded, log-only error vocabulary.
 ///
 /// This deliberately classifies by typed error boundary, never by rendered
 /// error text. The original typed error is returned to the caller unchanged.
-fn child_execution_error_category(error: &RuntimeError) -> &'static str {
+pub(super) fn child_execution_error_category(error: &RuntimeError) -> &'static str {
     match error {
         RuntimeError::Provider(_) => "provider",
         RuntimeError::AcpChildRuntime { .. } => "acp_runtime",

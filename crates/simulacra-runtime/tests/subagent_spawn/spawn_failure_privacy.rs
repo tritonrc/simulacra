@@ -504,11 +504,16 @@ async fn s060_a41_real_native_provider_chat_failure_is_bounded_after_running_ack
 
     assert_eq!(provider_constructions.load(Ordering::SeqCst), 1);
     assert_eq!(provider_calls.load(Ordering::SeqCst), 1);
+    let message = run.terminal["message"]
+        .as_str()
+        .expect("failed join must return a terminal message");
     assert!(
-        run.terminal["message"]
-            .as_str()
-            .is_some_and(|message| message.contains(S060_PROVIDER_ERROR_SECRET)),
-        "terminal result must prove the real Provider::chat error occurred"
+        !message.contains(S060_PROVIDER_ERROR_SECRET),
+        "terminal result leaked the private provider error: {message}"
+    );
+    assert_eq!(
+        message,
+        "The provider call failed. Check the provider configuration."
     );
     s060_assert_bounded_failure_telemetry(
         &run,

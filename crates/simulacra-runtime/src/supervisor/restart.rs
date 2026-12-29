@@ -1,3 +1,4 @@
+use super::spawn::child_execution_error_category;
 use super::*;
 
 impl AgentSupervisor {
@@ -18,9 +19,12 @@ impl AgentSupervisor {
         failure_reason: &str,
     ) -> bool {
         match strategy {
-            RestartStrategy::RetryOnce | RestartStrategy::RetryTwiceThenFail => {
-                should_retry(agent_id, strategy, failure_reason, &self.retry_counts)
-            }
+            RestartStrategy::RetryOnce | RestartStrategy::RetryTwiceThenFail => should_retry(
+                agent_id,
+                strategy,
+                RetryReason::Manual(failure_reason),
+                &self.retry_counts,
+            ),
             RestartStrategy::SnapshotAndFail => {
                 self.snapshot_before_fail(agent_id, failure_reason);
                 false
@@ -102,7 +106,7 @@ pub(super) async fn run_task_with_retries(
         if !should_retry(
             &agent_id,
             &restart_strategy,
-            &err.to_string(),
+            RetryReason::Automatic(err),
             &retry_counts,
         ) {
             break;
@@ -114,10 +118,15 @@ pub(super) async fn run_task_with_retries(
     result
 }
 
+enum RetryReason<'a> {
+    Manual(&'a str),
+    Automatic(&'a RuntimeError),
+}
+
 fn should_retry(
     agent_id: &AgentId,
     strategy: &RestartStrategy,
-    failure_reason: &str,
+    reason: RetryReason<'_>,
     retry_counts: &Mutex<HashMap<AgentId, usize>>,
 ) -> bool {
     let limit = match strategy {
@@ -130,10 +139,15 @@ fn should_retry(
     let count = counts.entry(agent_id.clone()).or_insert(0);
     if *count < limit {
         *count += 1;
+        let (failure_reason, error_category) = match reason {
+            RetryReason::Manual(reason) => (Some(reason), None),
+            RetryReason::Automatic(error) => (None, Some(child_execution_error_category(error))),
+        };
         tracing::warn!(
             "gen_ai.agent.name" = agent_id.0.as_str(),
             strategy = strategy_name(strategy),
-            failure_reason = failure_reason,
+            failure_reason,
+            error_category,
             retry_count = *count,
             "agent restart triggered"
         );
