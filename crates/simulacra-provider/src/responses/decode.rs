@@ -5,58 +5,7 @@ use simulacra_types::{FinishReason, Message, Role, TokenUsage, ToolCallMessage};
 
 use super::{PROVIDER, ProviderError, ProviderResponse, malformed, required};
 use crate::native::history;
-
-// Only an explicit error code can turn a throttle into a permanent usage limit.
-fn is_hard_quota_code(code: &str) -> bool {
-    matches!(
-        code,
-        "insufficient_quota"
-            | "credit_balance_exhausted"
-            | "organization_spend_limit_exceeded"
-            | "project_spend_limit_exceeded"
-            | "api_key_spend_limit_exceeded"
-            | "organization_usage_limit_exceeded"
-    )
-}
-
-/// Inspect only a small, complete JSON error. A truncated, oversized or
-/// unreadable body gives us no reason to override normal throttling.
-pub(super) async fn hard_quota(mut response: reqwest::Response) -> bool {
-    // Serde also accepts positional arrays for ordinary structs. Flattening
-    // ignored metadata requires objects and keeps duplicate-field checks.
-    #[derive(serde::Deserialize)]
-    struct Envelope {
-        error: ErrorCode,
-        #[serde(flatten)]
-        _metadata: serde::de::IgnoredAny,
-    }
-    #[derive(serde::Deserialize)]
-    struct ErrorCode {
-        code: String,
-        #[serde(flatten)]
-        _metadata: serde::de::IgnoredAny,
-    }
-
-    const MAX_BYTES: usize = 16 * 1024;
-    if response
-        .content_length()
-        .is_some_and(|n| n > MAX_BYTES as u64)
-    {
-        return false;
-    }
-    let mut body = Vec::new();
-    loop {
-        match response.chunk().await {
-            Ok(Some(chunk)) if chunk.len() <= MAX_BYTES - body.len() => {
-                body.extend_from_slice(&chunk);
-            }
-            Ok(None) => break,
-            _ => return false,
-        }
-    }
-    serde_json::from_slice::<Envelope>(&body)
-        .is_ok_and(|value| is_hard_quota_code(&value.error.code))
-}
+use crate::openai_quota::is_hard_quota_code;
 
 pub(super) fn failure(error: &Value) -> ProviderError {
     // Classify by machine-readable code. Never return or log upstream text.

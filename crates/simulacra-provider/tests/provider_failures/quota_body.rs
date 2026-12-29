@@ -6,9 +6,17 @@ use tokio::net::TcpListener;
 use super::ProviderError;
 use super::native::{OPENAI, assert_hard_quota, assert_throttle, call};
 
-const CAP: usize = 16 * 1024;
-const QUOTA: &[u8] = br#"{"error":{"code":"insufficient_quota"}}"#;
-const RETRY_AFTER: Option<u64> = Some(2_000);
+pub(super) const CAP: usize = 16 * 1024;
+pub(super) const QUOTA: &[u8] = br#"{"error":{"code":"insufficient_quota"}}"#;
+pub(super) const RETRY_AFTER: Option<u64> = Some(2_000);
+pub(super) const POSITIONAL_ENVELOPE: &str = r#"[{"code":"insufficient_quota"}]"#;
+pub(super) const POSITIONAL_ERROR: &str = r#"{"error":["insufficient_quota"]}"#;
+pub(super) const CONFLICTING_FIELDS: [&str; 4] = [
+    r#"{"error":{"code":"insufficient_quota","code":"rate_limit_exceeded"}}"#,
+    r#"{"error":{"code":"rate_limit_exceeded","code":"insufficient_quota"}}"#,
+    r#"{"error":{"code":"insufficient_quota"},"error":{"code":"rate_limit_exceeded"}}"#,
+    r#"{"error":{"code":"rate_limit_exceeded"},"error":{"code":"insufficient_quota"}}"#,
+];
 const WATCHDOG: Duration = Duration::from_secs(10);
 
 async fn http_429(
@@ -17,6 +25,19 @@ async fn http_429(
     eof: bool,
     stream: bool,
     drip: &[u8],
+) -> (ProviderError, Duration) {
+    with_429_body(framing, body, eof, drip, |url| async move {
+        call(OPENAI, &url, stream).await
+    })
+    .await
+}
+
+pub(super) async fn with_429_body<F: Future<Output = ProviderError>>(
+    framing: &str,
+    body: &[u8],
+    eof: bool,
+    drip: &[u8],
+    request: impl FnOnce(String) -> F,
 ) -> (ProviderError, Duration) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -63,7 +84,7 @@ async fn http_429(
     let error = tokio::time::timeout(WATCHDOG, async {
         tokio::select! {
             biased;
-            error = call(OPENAI, &url, stream) => error,
+            error = request(url) => error,
             () = serve => unreachable!("the server holds the socket until the provider returns"),
         }
     })
@@ -72,10 +93,21 @@ async fn http_429(
     (error, sent_at.expect("server must send the 429").elapsed())
 }
 
-fn padded_quota(size: usize) -> Vec<u8> {
+pub(super) fn padded_quota(size: usize) -> Vec<u8> {
     let mut body = QUOTA.to_vec();
     body.resize(size, b' ');
     body
+}
+
+pub(super) fn chunked_quota(size: usize) -> Vec<u8> {
+    let mut wire = Vec::new();
+    for chunk in padded_quota(size).chunks(CAP / 2) {
+        wire.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+        wire.extend_from_slice(chunk);
+        wire.extend_from_slice(b"\r\n");
+    }
+    wire.extend_from_slice(b"0\r\n\r\n");
+    wire
 }
 
 #[tokio::test]
@@ -95,13 +127,7 @@ async fn openai_429_content_length_has_an_inclusive_16_kib_cap() {
 #[tokio::test]
 async fn openai_429_chunked_body_caps_accumulated_bytes() {
     for size in [CAP, CAP + 1] {
-        let mut wire = Vec::new();
-        for chunk in padded_quota(size).chunks(CAP / 2) {
-            wire.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
-            wire.extend_from_slice(chunk);
-            wire.extend_from_slice(b"\r\n");
-        }
-        wire.extend_from_slice(b"0\r\n\r\n");
+        let wire = chunked_quota(size);
         let (error, _) = http_429("Transfer-Encoding: chunked", &wire, true, true, b"").await;
         if size == CAP {
             assert_hard_quota(error, "chunked body at cap");
@@ -146,37 +172,26 @@ async fn assert_quota_body_throttles(case: &str, body: &[u8]) {
 
 #[tokio::test]
 async fn openai_429_requires_object_envelope_for_quota_code() {
-    assert_quota_body_throttles("array envelope", br#"[{"code":"insufficient_quota"}]"#).await;
+    assert_quota_body_throttles("array envelope", POSITIONAL_ENVELOPE.as_bytes()).await;
 }
 
 #[tokio::test]
 async fn openai_429_requires_error_object_for_quota_code() {
-    assert_quota_body_throttles("array error", br#"{"error":["insufficient_quota"]}"#).await;
+    assert_quota_body_throttles("array error", POSITIONAL_ERROR.as_bytes()).await;
 }
 
 #[tokio::test]
 async fn openai_429_ignores_quota_code_with_duplicate_fields() {
-    let cases: &[(&str, &[u8])] = &[
-        (
-            "duplicate code with quota first",
-            br#"{"error":{"code":"insufficient_quota","code":"rate_limit_exceeded"}}"#,
-        ),
-        (
-            "duplicate code with quota last",
-            br#"{"error":{"code":"rate_limit_exceeded","code":"insufficient_quota"}}"#,
-        ),
-        (
-            "duplicate error with quota first",
-            br#"{"error":{"code":"insufficient_quota"},"error":{"code":"rate_limit_exceeded"}}"#,
-        ),
-        (
-            "duplicate error with quota last",
-            br#"{"error":{"code":"rate_limit_exceeded"},"error":{"code":"insufficient_quota"}}"#,
-        ),
-    ];
-    for &(case, body) in cases {
-        assert_quota_body_throttles(case, body).await;
+    for body in CONFLICTING_FIELDS {
+        assert_quota_body_throttles(body, body.as_bytes()).await;
     }
+}
+
+pub(super) fn assert_body_deadline(elapsed: Duration) {
+    assert!(
+        (Duration::from_secs(2)..Duration::from_secs(5)).contains(&elapsed),
+        "expected the two-second body deadline with scheduler headroom, elapsed {elapsed:?}"
+    );
 }
 
 #[tokio::test]
@@ -184,10 +199,7 @@ async fn openai_429_hung_body_times_out_before_eof_and_preserves_retry_after() {
     let framing = format!("Content-Length: {}", QUOTA.len() + 1);
     let (error, elapsed) = http_429(&framing, QUOTA, false, true, b"").await;
     assert_throttle(error, RETRY_AFTER, "hung quota response");
-    assert!(
-        (Duration::from_secs(2)..Duration::from_secs(5)).contains(&elapsed),
-        "expected the two-second body deadline with scheduler headroom, elapsed {elapsed:?}"
-    );
+    assert_body_deadline(elapsed);
 }
 
 #[tokio::test]

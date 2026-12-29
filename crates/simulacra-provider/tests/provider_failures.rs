@@ -1,3 +1,6 @@
+#[cfg(feature = "openai")]
+#[path = "provider_failures/gateway_quota.rs"]
+mod gateway_quota;
 #[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
 #[path = "support/native_telemetry.rs"]
 #[expect(dead_code, reason = "Error calls have no successful usage to assert")]
@@ -153,9 +156,7 @@ mod native {
     #[cfg(feature = "openai")]
     pub(super) const OPENAI: &str = "openai/gpt-5";
     #[cfg(feature = "openai")]
-    const GATEWAY: &str = "gateway/gpt-5";
-    #[cfg(feature = "openai")]
-    const HARD_QUOTA_CODES: &[&str] = &[
+    pub(super) const HARD_QUOTA_CODES: &[&str] = &[
         "insufficient_quota",
         "credit_balance_exhausted",
         "organization_spend_limit_exceeded",
@@ -176,16 +177,12 @@ mod native {
 
     pub(super) async fn call(model: &str, url: &str, stream: bool) -> ProviderError {
         native_telemetry::install();
-        let resolved = match model {
-            #[cfg(feature = "openai")]
-            GATEWAY => simulacra_provider::ResolvedModel::gateway("gpt-5", KEY, url, None, None),
-            _ => model
-                .parse::<ModelRef>()
-                .unwrap()
-                .bind(KEY)
-                .unwrap()
-                .with_base_url(url),
-        };
+        let resolved = model
+            .parse::<ModelRef>()
+            .unwrap()
+            .bind(KEY)
+            .unwrap()
+            .with_base_url(url);
         let agent = resolved.unwrap().agent();
         let messages = [user_message("Hello")];
         let mut budget = fresh_budget();
@@ -372,7 +369,7 @@ mod native {
     }
 
     #[cfg(feature = "openai")]
-    fn has_field(line: &str, name: &str, value: &str) -> bool {
+    pub(super) fn has_field(line: &str, name: &str, value: &str) -> bool {
         line.split_ascii_whitespace()
             .filter_map(|word| word.trim_end_matches(['}', ':']).split_once('='))
             .any(|(key, field)| key == name && field.trim_matches('"') == value)
@@ -380,7 +377,7 @@ mod native {
 
     #[cfg(feature = "openai")]
     #[tokio::test]
-    async fn only_direct_openai_with_the_exact_code_has_hard_quota_on_http_429() {
+    async fn direct_openai_requires_an_exact_code_for_hard_quota_on_http_429() {
         let message = format!("{} {RAW} {KEY}", HARD_QUOTA_CODES.join(" "));
         let private_detail = format!("{RAW} {KEY}");
         for stream in [false, true] {
@@ -406,28 +403,22 @@ mod native {
                 );
             }
 
-            for (model, code, kind) in [
-                (OPENAI, Some("insufficient_quota_extra"), "rate_limit_error"),
-                (OPENAI, Some("Credit_balance_exhausted"), "rate_limit_error"),
-                (OPENAI, Some("rate_limit_exceeded"), "rate_limit_error"),
-                (OPENAI, Some("rate_limit_exceeded"), "insufficient_quota"),
-                (OPENAI, None, "insufficient_quota"),
-                (OPENAI, None, "rate_limit_error"),
-            ]
-            .into_iter()
-            .chain(
-                HARD_QUOTA_CODES
-                    .iter()
-                    .map(|&code| (GATEWAY, Some(code), code)),
-            ) {
+            for (code, kind) in [
+                (Some("insufficient_quota_extra"), "rate_limit_error"),
+                (Some("Credit_balance_exhausted"), "rate_limit_error"),
+                (Some("rate_limit_exceeded"), "rate_limit_error"),
+                (Some("rate_limit_exceeded"), "insufficient_quota"),
+                (None, "insufficient_quota"),
+                (None, "rate_limit_error"),
+            ] {
                 let body = json!({
                     "error": {"code": code, "type": kind, "param": null, "message": message}
                 });
-                let error = call_with_safe_telemetry(model, too_many_requests(body), stream).await;
+                let error = call_with_safe_telemetry(OPENAI, too_many_requests(body), stream).await;
                 assert_throttle(
                     error,
                     Some(2_000),
-                    &format!("{model}, HTTP 429, stream={stream}, code={code:?}, type={kind}"),
+                    &format!("{OPENAI}, HTTP 429, stream={stream}, code={code:?}, type={kind}"),
                 );
             }
         }
