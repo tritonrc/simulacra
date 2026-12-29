@@ -5,9 +5,10 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = ["anthropic", "openai"]
+default = ["anthropic", "openai", "gemini"]
 anthropic = []
 openai = []
+gemini = []
 
 [dependencies]
 simulacra-types.workspace = true
