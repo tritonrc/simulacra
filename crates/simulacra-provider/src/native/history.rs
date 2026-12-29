@@ -19,8 +19,42 @@ pub(crate) fn text(message: &mut Message, provider: &str, text: &str, phase: Opt
     private(
         message,
         provider,
-        json!({"type":"text_position", "bytes":text.len(), "phase":phase}),
+        json!({
+            "type":"text_position", "bytes":text.len(), "phase":phase,
+            "fnv1a": fingerprint(text)
+        }),
     );
+}
+
+// Use a stable checksum to detect edits after hydration. Hex preserves
+// all 64 bits across JSON number conversions.
+fn fingerprint(text: &str) -> String {
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    format!("{hash:016x}")
+}
+
+fn split_text<'a>(text: &'a str, marker: &Value) -> Option<(&'a str, &'a str)> {
+    let len = usize::try_from(marker["bytes"].as_u64()?).ok()?;
+    text.split_at_checked(len)
+}
+
+fn text_positions_match(message: &Message, provider: &str) -> bool {
+    let mut remaining = message.content.as_str();
+    for block in &message.provider_content {
+        if block.provider != provider || block.value["type"] != "text_position" {
+            continue;
+        }
+        let Some((piece, rest)) = split_text(remaining, &block.value) else {
+            return false;
+        };
+        if block.value["fnv1a"] != fingerprint(piece) {
+            return false;
+        }
+        remaining = rest;
+    }
+    remaining.is_empty()
 }
 
 pub(crate) fn call(message: &mut Message, provider: &str, call: ToolCallMessage) {
@@ -46,6 +80,7 @@ pub(crate) fn parts<'a>(message: &'a Message, provider: &str) -> Vec<Part<'a>> {
         .iter()
         .map(|call| (call.id.as_str(), call))
         .collect();
+    let unchanged = text_positions_match(message, provider);
     let mut text = message.content.as_str();
     let mut parts = Vec::new();
     for block in &message.provider_content {
@@ -54,13 +89,16 @@ pub(crate) fn parts<'a>(message: &'a Message, provider: &str) -> Vec<Part<'a>> {
         }
         let value = &block.value;
         match value["type"].as_str() {
+            Some("text_position") if !unchanged => {
+                // Clear the reasoning at each stale position. Emit the edited
+                // text only at the first one, leaving call positions intact.
+                parts.push(Part::Removed);
+                if !text.is_empty() {
+                    parts.push(Part::Text(std::mem::take(&mut text), None));
+                }
+            }
             Some("text_position") => {
-                let len = value["bytes"]
-                    .as_u64()
-                    .and_then(|n| usize::try_from(n).ok());
-                let (piece, rest) = len
-                    .and_then(|n| text.split_at_checked(n))
-                    .unwrap_or((text, ""));
+                let (piece, rest) = split_text(text, value).unwrap_or((text, ""));
                 if !piece.is_empty() {
                     parts.push(Part::Text(piece, value["phase"].as_str()));
                 } else {
