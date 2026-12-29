@@ -63,3 +63,4 @@
 | [S091](S091-anthropic-stream-integrity.md) | Validate tool identity and usage in Anthropic streams | Active | `simulacra-provider` |
 | [S092](S092-rejected-response-usage.md) | Carry verified usage out of a rejected model reply | Active | `simulacra-provider`, `simulacra-types` |
 | [S093](S093-account-rejected-replies.md) | Account for rejected replies without dispatching them | Active | `simulacra-runtime`, `simulacra-hooks` |
+| [S094](S094-legacy-compaction.md) | Preserve context targets when migrating raw model settings | Active | `simulacra-provider` |
