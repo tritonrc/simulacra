@@ -406,7 +406,7 @@ fn rate_limited(message: &str) -> Reply {
 }
 
 #[tokio::test]
-async fn the_log_line_for_an_upstream_error_carries_the_masked_text() {
+async fn the_log_line_for_an_upstream_error_omits_the_masked_text() {
     // Hold a second dispatch so the event callsites never cache an interest computed
     // for one thread's default alone.
     let _other_dispatch = Dispatch::new(Registry::default());
@@ -427,26 +427,32 @@ async fn the_log_line_for_an_upstream_error_carries_the_masked_text() {
 
             let events = events.0.lock().unwrap();
             let context = format!("{method:?} {status}");
+            let category = match status {
+                429 => "rate_limit",
+                500 | 529 => "server_error",
+                _ => "client_error",
+            };
             assert!(
-                events.iter().all(|event| !event.contains(KEY)),
-                "{context} logged the key: {events:?}"
+                events.iter().any(|event| {
+                    event.contains(&format!("status={status} "))
+                        && event.contains(&format!("error_type={category:?} "))
+                }),
+                "{context} missing status or category: {events:?}"
             );
             assert!(
-                events.iter().any(|event| event.contains(REDACTED)),
-                "{context} logged no masked text: {events:?}"
-            );
-            assert!(
-                events
-                    .iter()
-                    .any(|event| event.contains("invalid key <redacted>")),
-                "{context} lost the upstream message: {events:?}"
+                events.iter().all(|event| {
+                    !event.contains(KEY)
+                        && !event.contains(REDACTED)
+                        && !event.contains("invalid key")
+                }),
+                "{context} logged private upstream text: {events:?}"
             );
         }
     }
 }
 
 #[tokio::test]
-async fn the_log_line_for_a_non_json_body_carries_the_masked_text() {
+async fn the_log_line_for_a_non_json_body_omits_the_masked_text() {
     let _other_dispatch = Dispatch::new(Registry::default());
     let body = format!("gateway rejected {KEY}");
     for status in [400, 500] {
@@ -460,19 +466,25 @@ async fn the_log_line_for_a_non_json_body_carries_the_masked_text() {
 
             let events = events.0.lock().unwrap();
             let context = format!("{method:?} {status}");
+            let category = if status == 400 {
+                "client_error"
+            } else {
+                "server_error"
+            };
             assert!(
-                events.iter().all(|event| !event.contains(KEY)),
-                "{context} logged the key: {events:?}"
+                events.iter().any(|event| {
+                    event.contains(&format!("status={status} "))
+                        && event.contains(&format!("error_type={category:?} "))
+                }),
+                "{context} missing status or category: {events:?}"
             );
             assert!(
-                events.iter().any(|event| event.contains(REDACTED)),
-                "{context} logged no masked text: {events:?}"
-            );
-            assert!(
-                events
-                    .iter()
-                    .any(|event| event.contains("gateway rejected <redacted>")),
-                "{context} lost the upstream message: {events:?}"
+                events.iter().all(|event| {
+                    !event.contains(KEY)
+                        && !event.contains(REDACTED)
+                        && !event.contains("gateway rejected")
+                }),
+                "{context} logged private upstream text: {events:?}"
             );
         }
     }

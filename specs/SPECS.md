@@ -52,3 +52,4 @@
 | [S082](S082-edited-history.md) | Omit stale OpenAI metadata after text edits | Active | `simulacra-provider` |
 | [S083](S083-native-request-limits.md) | Bound individual requests within a multi-turn budget | Active | `simulacra-provider` |
 | [S084](S084-gemini-boundaries.md) | Preserve Gemini text at tool cutoffs and validate wire inputs | Active | `simulacra-provider` |
+| [S086](S086-provider-error-logs.md) | Keep rejected request details out of provider telemetry | Active | `simulacra-provider` |

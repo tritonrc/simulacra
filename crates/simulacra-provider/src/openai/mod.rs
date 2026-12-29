@@ -143,7 +143,7 @@ impl OpenAiProvider {
                 let retry_after_ms = headers
                     .get("retry-after")
                     .and_then(|v| v.parse::<u64>().ok())
-                    .map(|secs| secs * 1000);
+                    .map(|secs| secs.saturating_mul(1000));
                 ProviderError::RateLimit { retry_after_ms }
             }
             _ => ProviderError::classify(status, message),

@@ -106,8 +106,8 @@ pub(crate) fn transport_error(stage: TransportStage, err: &reqwest::Error) -> Pr
 #[cfg(any(feature = "openai", feature = "anthropic"))]
 const MAX_UPSTREAM_TEXT_CHARS: usize = 512;
 
-/// An upstream error body can echo what it was sent, so every secret is
-/// masked and the text is bounded before it travels on or is logged.
+/// Mask literal credential values and bound the text returned to the caller.
+/// The remaining text can still contain private input. Keep it out of logs.
 #[cfg(any(feature = "openai", feature = "anthropic"))]
 pub(crate) fn scrub_upstream_text(text: &str, secrets: &[&str]) -> String {
     let mut scrubbed = text.to_owned();
