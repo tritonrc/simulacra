@@ -24,6 +24,8 @@ pub(crate) trait Wire: Default + Send + Sync + 'static {
     const BASE_URL: &'static str;
     const PATH: &'static str;
     const MIN_OUTPUT_TOKENS: u64 = 0;
+    /// Conservative ceiling when a multi-turn budget limits one request.
+    const MAX_OUTPUT_TOKENS: u64;
 
     fn authenticate(req: RequestBuilder, key: &str) -> RequestBuilder;
     fn encode(req: Request<'_>) -> Result<Value, ProviderError>;
@@ -104,8 +106,10 @@ impl<W: Wire> Native<W> {
         started: &mut Option<Instant>,
     ) -> Reply {
         budget.check_budget()?;
-        let max_output_tokens =
-            (budget.max_tokens != 0).then(|| budget.max_tokens.saturating_sub(budget.used_tokens));
+        let max_output_tokens = (budget.max_tokens != 0).then(|| {
+            let remaining = budget.max_tokens.saturating_sub(budget.used_tokens);
+            remaining.min(W::MAX_OUTPUT_TOKENS)
+        });
         if max_output_tokens.is_some_and(|n| n < W::MIN_OUTPUT_TOKENS) {
             return Err(BudgetExhausted {
                 resource: format!("tokens (minimum {} per request)", W::MIN_OUTPUT_TOKENS),

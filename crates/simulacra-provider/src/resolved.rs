@@ -162,6 +162,30 @@ fn validate_endpoint(value: &str) -> Result<(), ModelError> {
 
 /// Validated model selection and credentials. Create a new agent or side-call
 /// client from this binding without re-reading the host's configuration.
+///
+/// With a finite token budget, OpenAI Responses and Gemini Interactions
+/// limit each reply to the remaining allowance or the per-request ceiling,
+/// whichever is smaller. The ceilings are 16,384 and 65,536 tokens respectively.
+/// Setting `max_tokens` to zero removes the run's token limit and omits the
+/// output cap on these requests.
+///
+/// Pass the host's `provider/model` selection and credential store at startup.
+///
+/// ```no_run
+/// use simulacra_provider::{ModelError, ModelRef, Provider, ResourceBudget};
+/// use std::collections::HashMap;
+///
+/// type Client = (Box<dyn Provider>, ResourceBudget);
+///
+/// fn clients(route: &str, keys: &HashMap<String, String>) -> Result<(Client, Client), ModelError> {
+///     let selected: ModelRef = route.parse()?;
+///     let key = keys.get(selected.credential_key()).ok_or(ModelError::MissingKey)?;
+///     let model = selected.bind(key)?;
+///     let run = ResourceBudget::new(4_000_000, 40, Default::default(), 0);
+///     let side = ResourceBudget::new(model.side_call_limit(256), 1, Default::default(), 0);
+///     Ok(((model.agent(), run), (model.side_call(), side)))
+/// }
+/// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct ResolvedModel {
     reference: ModelRef,

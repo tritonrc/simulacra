@@ -180,6 +180,71 @@ async fn direct_agent_and_side_call_use_bound_credentials_and_caller_owned_budge
 }
 
 #[tokio::test]
+async fn request_output_limit_caps_remaining_tokens_without_charging_the_budget() {
+    let payload = response(json!([function("fc_a", "call_a", r#"{"id":1}"#)]));
+    let buffered = FakeHttpClient::new(CannedResponse::json(200, payload.clone()));
+    let streamed = FakeHttpClient::new(CannedResponse::sse(stream::terminal(
+        "response.completed",
+        payload,
+    )));
+    let model = model_at(&buffered.base_url());
+    let (agent, side) = (model.agent(), model.side_call());
+    let streaming_agent = model_at(&streamed.base_url()).agent();
+    let messages = [user_message("inspect")];
+    let tools = [lookup()];
+    let run_limit = 4_100_000;
+    let ceiling = 16_384;
+
+    for (index, (max_tokens, used_tokens, expected)) in [
+        (0, 100_000, None),
+        (run_limit, run_limit - (ceiling - 1), Some(ceiling - 1)),
+        (run_limit, run_limit - ceiling, Some(ceiling)),
+        (run_limit, 100_000, Some(ceiling)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut budget = fresh_budget();
+        budget.max_tokens = max_tokens;
+        budget.used_tokens = used_tokens;
+        let before = serde_json::to_value(&budget).unwrap();
+
+        let reply = agent.chat(&messages, &tools, &mut budget).await.unwrap();
+        assert_usage(&reply);
+        assert_eq!(serde_json::to_value(&budget).unwrap(), before, "ordinary");
+        let reply = side
+            .chat_forcing_tool(&messages, &tools, &mut budget, "lookup")
+            .await
+            .unwrap();
+        assert_usage(&reply);
+        assert_eq!(serde_json::to_value(&budget).unwrap(), before, "forced");
+        let reply = streaming_agent
+            .as_streaming()
+            .unwrap()
+            .chat_stream(&messages, &tools, &mut budget, &support::NullStreamSink)
+            .await
+            .unwrap();
+        assert_usage(&reply);
+        assert_eq!(serde_json::to_value(&budget).unwrap(), before, "streamed");
+
+        let requests = buffered.requests.lock().unwrap();
+        let streamed_requests = streamed.requests.lock().unwrap();
+        let expected = expected.map(Value::from);
+        for (mode, request) in [
+            ("ordinary", &requests[2 * index]),
+            ("forced side call", &requests[2 * index + 1]),
+            ("streamed", &streamed_requests[index]),
+        ] {
+            assert_eq!(
+                body(request).get("max_output_tokens"),
+                expected.as_ref(),
+                "{mode} with token budget {max_tokens} and {used_tokens} used"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn refusals_and_incomplete_responses_cannot_return_dispatchable_calls() {
     for (status, reason, expected) in [
         ("completed", None, Some(FinishReason::Refusal)),
