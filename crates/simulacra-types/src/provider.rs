@@ -151,6 +151,18 @@ pub enum ExitReason {
     Error(String),
 }
 
+/// Model policy available to the runtime without inspecting a provider's wire format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProviderProfile {
+    pub provider_name: &'static str,
+    /// Compaction target in estimated tokens, after reserving response headroom.
+    pub context_token_limit: Option<u64>,
+    /// Cost of one image in the context estimate. None keeps the strategy default.
+    pub image_tokens: Option<u64>,
+    /// Per-request output cap before applying the remaining run budget.
+    pub max_output_tokens: Option<u32>,
+}
+
 /// LLM provider trait. Object-safe.
 pub trait Provider: Send + Sync + 'static {
     fn chat<'a>(
@@ -161,6 +173,28 @@ pub trait Provider: Send + Sync + 'static {
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<ProviderResponse, ProviderError>> + Send + 'a>,
     >;
+
+    /// Existing custom providers can rely on the runtime's defaults.
+    fn profile(&self) -> Option<ProviderProfile> {
+        None
+    }
+
+    /// Ask for a specific tool. A host must still verify the returned call.
+    fn chat_forcing_tool<'a>(
+        &'a self,
+        _messages: &'a [Message],
+        _tools: &'a [ToolDefinition],
+        _budget: &'a mut ResourceBudget,
+        _tool_name: &'a str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<ProviderResponse, ProviderError>> + Send + 'a>,
+    > {
+        Box::pin(async {
+            Err(ProviderError::Other(
+                "forced tool calls are unsupported by this provider".into(),
+            ))
+        })
+    }
 
     fn as_streaming(&self) -> Option<&dyn StreamingProvider> {
         None

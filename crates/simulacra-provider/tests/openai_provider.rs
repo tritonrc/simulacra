@@ -5,7 +5,7 @@
 use rust_decimal::Decimal;
 use serde_json::json;
 use simulacra_provider::{
-    FinishReason, Message, OpenAiProvider, Provider, ProviderError, ResourceBudget,
+    FinishReason, Message, OpenAiProvider, Provider, ProviderError, ResolvedModel, ResourceBudget,
 };
 use simulacra_types::{
     ProviderStreamEvent, ProviderStreamSink, Role, StreamingProvider, ToolDefinition,
@@ -864,6 +864,97 @@ async fn provider_returns_usage_without_mutating_budget() {
         budget.used_tokens, 0,
         "providers must return usage without mutating caller-owned budget accounting"
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn resolved_gateway_forced_call_records_chat_span_and_histograms() {
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::fmt::{MakeWriter, format::FmtSpan};
+
+    static SPAN_OUTPUT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    const MODEL: &str = "vendor/s075-forced";
+
+    let _test_guard = test_guard();
+    let fake = FakeHttpClient::new(CannedResponse::json(200, tool_call_response_json()));
+    let agent = ResolvedModel::gateway(MODEL, "test-key", &fake.base_url(), None, None)
+        .unwrap()
+        .agent();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_span_events(FmtSpan::CLOSE)
+        .with_writer(|| SPAN_OUTPUT.make_writer())
+        .finish();
+    async {
+        let reply = agent
+            .chat_forcing_tool(
+                &[user_message("What's the weather?")],
+                &[weather_tool()],
+                &mut fresh_budget(),
+                "get_weather",
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.finish_reason, FinishReason::ToolUse);
+    }
+    .with_subscriber(subscriber)
+    .await;
+
+    let output = std::mem::take(&mut *SPAN_OUTPUT.lock().unwrap());
+    let output = String::from_utf8(output).unwrap();
+    let span = output
+        .lines()
+        .find(|line| {
+            line.contains("close") && line.contains("otel.name=\"chat vendor/s075-forced\"")
+        })
+        .expect("forced call should close the chat span for the requested model");
+    assert!(span.contains("gen_ai.usage.input_tokens=50"), "{span}");
+    assert!(span.contains("gen_ai.usage.output_tokens=100"), "{span}");
+
+    let observations = test_meter_provider().observations.lock().unwrap();
+    for (token_type, count) in [("input", 50), ("output", 100)] {
+        assert!(
+            observations.iter().any(|metric| {
+                metric.name == "gen_ai.client.token.usage"
+                    && matches!(metric.value, RecordedMetricValue::U64(value) if value == count)
+                    && has_attribute(metric, "gen_ai.provider.name", "openai")
+                    && has_attribute(metric, "gen_ai.operation.name", "chat")
+                    && has_attribute(metric, "gen_ai.request.model", MODEL)
+                    && has_attribute(metric, "gen_ai.token.type", token_type)
+            }),
+            "missing forced-call {token_type} token usage"
+        );
+    }
+    assert!(observations.iter().any(|metric| {
+        metric.name == "gen_ai.client.operation.duration"
+            && matches!(metric.value, RecordedMetricValue::F64(value) if value.is_finite() && value >= 0.0)
+            && has_attribute(metric, "gen_ai.provider.name", "openai")
+            && has_attribute(metric, "gen_ai.operation.name", "chat")
+            && has_attribute(metric, "gen_ai.request.model", MODEL)
+    }), "missing forced-call duration");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn resolved_gateway_agent_streams_through_the_provider_trait() {
+    let _test_guard = test_guard();
+    let fake = FakeHttpClient::new(CannedResponse::sse(streaming_response_body()));
+    let agent = ResolvedModel::gateway("vendor/model", "test-key", &fake.base_url(), None, None)
+        .unwrap()
+        .agent();
+    let reply = agent
+        .as_streaming()
+        .expect("resolved gateway agents should support streaming")
+        .chat_stream(
+            &[user_message("Say hello")],
+            &[],
+            &mut fresh_budget(),
+            &NullStreamSink,
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply.message.content, "Hello, stream!");
+    let request = fake.first_request();
+    let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+    assert_eq!(body["stream"], true);
 }
 
 #[tokio::test(flavor = "current_thread")]

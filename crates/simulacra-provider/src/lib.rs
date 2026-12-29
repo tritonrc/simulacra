@@ -4,9 +4,14 @@
 //! for concrete LLM backends.
 
 pub use simulacra_types::{
-    FinishReason, Message, Provider, ProviderError, ProviderResponse, ResourceBudget, TokenUsage,
-    ToolDefinition,
+    FinishReason, Message, Provider, ProviderError, ProviderProfile, ProviderResponse,
+    ResourceBudget, TokenUsage, ToolDefinition,
 };
+
+#[cfg(any(feature = "anthropic", feature = "openai"))]
+mod resolved;
+#[cfg(any(feature = "anthropic", feature = "openai"))]
+pub use resolved::{ModelError, ModelRef, ResolvedModel};
 
 #[cfg(any(feature = "anthropic", feature = "openai"))]
 mod transport;
@@ -16,6 +21,7 @@ mod finish_reason;
 
 #[cfg(any(feature = "anthropic", feature = "openai"))]
 mod request_hints;
+#[cfg(any(feature = "anthropic", feature = "openai"))]
 mod tool_pairs;
 
 #[cfg(feature = "anthropic")]

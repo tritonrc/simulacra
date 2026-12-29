@@ -7,6 +7,7 @@ mod edited_history;
 mod endpoint;
 mod mid_system;
 mod output_cap;
+pub(crate) mod policy;
 mod stream_error;
 
 pub use cache_breakpoints::cache_breakpoint_before;
