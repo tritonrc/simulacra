@@ -16,13 +16,12 @@ mod encode;
 mod endpoint;
 mod finish;
 mod http;
-mod meters;
 mod tool_images;
 
 pub use config::{AuthStyle, OpenAiConfig, OutputCapField};
 
+use crate::meters::ChatMeters;
 use http::{HttpClient, HttpStreamSink, ReqwestClient};
-use meters::OpenAiMeters;
 
 // ── OpenAiProvider ───────────────────────────────────────────────
 
@@ -685,7 +684,7 @@ impl Provider for OpenAiProvider {
             }
 
             // S010: Record OTel meter observations
-            let meters = OpenAiMeters::get();
+            let meters = ChatMeters::get();
             let attrs = &[
                 KeyValue::new("gen_ai.operation.name", "chat"),
                 KeyValue::new("gen_ai.request.model", model.clone()),
@@ -712,7 +711,7 @@ impl Provider for OpenAiProvider {
                     KeyValue::new("gen_ai.token.type", "output"),
                 ],
             );
-            meters.record_cache_usage(&provider_resp.token_usage, &model);
+            meters.record_cache_usage(&provider_resp.token_usage, &model, "openai");
 
             Ok(provider_resp)
         };
@@ -846,7 +845,7 @@ impl StreamingProvider for OpenAiProvider {
                 );
             }
 
-            let meters = OpenAiMeters::get();
+            let meters = ChatMeters::get();
             let attrs = &[
                 KeyValue::new("gen_ai.operation.name", "chat"),
                 KeyValue::new("gen_ai.request.model", model.clone()),
@@ -873,7 +872,7 @@ impl StreamingProvider for OpenAiProvider {
                     KeyValue::new("gen_ai.token.type", "output"),
                 ],
             );
-            meters.record_cache_usage(&provider_resp.token_usage, &model);
+            meters.record_cache_usage(&provider_resp.token_usage, &model, "openai");
 
             Ok(provider_resp)
         };

@@ -35,3 +35,10 @@ mod openai;
 
 #[cfg(feature = "openai")]
 pub use openai::{AuthStyle, OpenAiConfig, OpenAiProvider, OutputCapField};
+
+#[cfg(feature = "openai")]
+mod meters;
+#[cfg(feature = "openai")]
+mod native;
+#[cfg(feature = "openai")]
+mod responses;
