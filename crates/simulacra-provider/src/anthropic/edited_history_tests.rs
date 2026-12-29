@@ -90,7 +90,7 @@ data: {"type":"message_stop"}
 "#;
 
 const STREAM_WITH_DROPS: &[u8] = br#"event: message_start
-data: {"type":"message_start","message":{"id":"msg_stream","type":"message","role":"assistant","model":"claude-sonnet-4-20250514","content":[],"stop_reason":null,"usage":{"input_tokens":37,"output_tokens":0},"input_transformations":[{"type":"thinking_dropped","path":"messages.3.content.0","reason":"prefix_binding_mismatch"},{"type":"thinking_dropped","path":"messages.3.content.1","reason":"organization_binding_mismatch"},{"type":"thinking_dropped","path":"messages.5.content.0","reason":"prefix_binding_mismatch"}]}}
+data: {"type":"message_start","message":{"id":"msg_stream","type":"message","role":"assistant","model":"claude-sonnet-4-5-20250929","content":[],"stop_reason":null,"usage":{"input_tokens":37,"output_tokens":0},"input_transformations":[{"type":"thinking_dropped","path":"messages.3.content.0","reason":"prefix_binding_mismatch"},{"type":"thinking_dropped","path":"messages.3.content.1","reason":"organization_binding_mismatch"},{"type":"thinking_dropped","path":"messages.5.content.0","reason":"prefix_binding_mismatch"}]}}
 
 event: content_block_start
 data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}

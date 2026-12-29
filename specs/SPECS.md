@@ -58,3 +58,4 @@
 | [S086](S086-provider-error-logs.md) | Keep rejected request details out of provider telemetry | Active | `simulacra-provider` |
 | [S087](S087-restart-diagnostics.md) | Keep child provider diagnostics private | Active | `simulacra-runtime` |
 | [S088](S088-native-response-privacy.md) | Keep native response metadata out of telemetry | Active | `simulacra-provider` |
+| [S089](S089-anthropic-stream-requests.md) | Request streaming when a bound Anthropic agent streams | Active | `simulacra-provider` |

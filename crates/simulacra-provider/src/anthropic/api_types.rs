@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct ApiRequest<'a> {
     pub model: &'a str,
     pub max_tokens: u32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stream: bool,
     pub messages: Vec<ApiMessage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system: Option<String>,
@@ -504,6 +506,7 @@ pub(crate) fn build_request_parts<'a>(
     ApiRequest {
         model,
         max_tokens,
+        stream: false,
         ends_with_hint_text: hint_text_at.is_some_and(|at| at + 1 == api_messages.len()),
         messages: api_messages,
         system: system_text,

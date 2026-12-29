@@ -128,6 +128,11 @@ pub(crate) trait HttpStreamSink: Send {
     fn chunk(&mut self, _chunk: &[u8]) -> Result<(), ProviderError> {
         Ok(())
     }
+
+    /// A terminal event can complete a response before the HTTP body closes.
+    fn is_complete(&self) -> bool {
+        false
+    }
 }
 
 /// Raw HTTP response.
@@ -232,6 +237,9 @@ impl HttpClient for ReqwestClient {
             while let Some(chunk) = resp.chunk().await.map_err(read_error("response chunk"))? {
                 resp_body.extend_from_slice(&chunk);
                 sink.chunk(&chunk)?;
+                if sink.is_complete() {
+                    break;
+                }
             }
 
             Ok(HttpResponse {
@@ -433,9 +441,23 @@ fn parse_sse_to_provider_response(
 
     let mut accumulator = AnthropicSseAccumulator::new(model, api_key, None);
     for line in text.lines() {
-        accumulator.process_line(line.trim())?;
+        if let Some(event) = sse_event(line.trim())? {
+            accumulator.process_event(event)?;
+        }
     }
     Ok(accumulator.finish())
+}
+
+fn sse_event(line: &str) -> Result<Option<serde_json::Value>, ProviderError> {
+    let Some(data) = line.strip_prefix("data:") else {
+        return Ok(None);
+    };
+    if data.trim().is_empty() {
+        return Ok(None);
+    }
+    serde_json::from_str(data)
+        .map(Some)
+        .map_err(|_| ProviderError::Other("invalid Anthropic SSE event JSON".into()))
 }
 
 struct AnthropicSseAccumulator<'a> {
@@ -479,14 +501,7 @@ impl<'a> AnthropicSseAccumulator<'a> {
         }
     }
 
-    fn process_line(&mut self, line: &str) -> Result<(), ProviderError> {
-        if !line.starts_with("data: ") {
-            return Ok(());
-        }
-        let json_str = &line["data: ".len()..];
-        let event: serde_json::Value = serde_json::from_str(json_str)
-            .map_err(|e| ProviderError::Other(format!("failed to parse SSE event JSON: {e}")))?;
-
+    fn process_event(&mut self, event: serde_json::Value) -> Result<(), ProviderError> {
         match event.get("type").and_then(|t| t.as_str()) {
             Some("message_start") => self.process_message_start(&event),
             Some("content_block_start") => self.process_content_block_start(&event),
@@ -506,22 +521,23 @@ impl<'a> AnthropicSseAccumulator<'a> {
         if let Some(msg) = event.get("message") {
             self.response_id = msg.get("id").and_then(|v| v.as_str()).map(String::from);
             edited_history::record_dropped_thinking(msg.get("input_transformations"), &self.model);
-            if let Some(usage) = msg.get("usage") {
-                let input_tokens = usage
-                    .get("input_tokens")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
-                self.cache_read_input_tokens = usage
-                    .get("cache_read_input_tokens")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
-                self.cache_write_input_tokens = usage
-                    .get("cache_creation_input_tokens")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
-                self.input_tokens = input_tokens
-                    .saturating_add(self.cache_read_input_tokens)
-                    .saturating_add(self.cache_write_input_tokens);
+            self.update_usage(&msg["usage"]);
+        }
+    }
+
+    // Usage snapshots are cumulative. Later updates can omit unchanged counters.
+    fn update_usage(&mut self, usage: &serde_json::Value) {
+        for (field, count) in [
+            ("input_tokens", &mut self.input_tokens),
+            ("output_tokens", &mut self.output_tokens),
+            ("cache_read_input_tokens", &mut self.cache_read_input_tokens),
+            (
+                "cache_creation_input_tokens",
+                &mut self.cache_write_input_tokens,
+            ),
+        ] {
+            if let Some(value) = usage[field].as_u64() {
+                *count = value;
             }
         }
     }
@@ -732,18 +748,10 @@ impl<'a> AnthropicSseAccumulator<'a> {
     }
 
     fn process_message_delta(&mut self, event: &serde_json::Value) {
-        if let Some(delta) = event.get("delta") {
-            self.stop_reason = delta
-                .get("stop_reason")
-                .and_then(|v| v.as_str())
-                .map(String::from);
+        if let Some(reason) = event["delta"]["stop_reason"].as_str() {
+            self.stop_reason = Some(reason.to_owned());
         }
-        if let Some(usage) = event.get("usage") {
-            self.output_tokens = usage
-                .get("output_tokens")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-        }
+        self.update_usage(&event["usage"]);
     }
 
     fn finish(mut self) -> ProviderResponse {
@@ -776,7 +784,10 @@ impl<'a> AnthropicSseAccumulator<'a> {
                 provider_content,
             },
             token_usage: TokenUsage {
-                input_tokens: self.input_tokens,
+                input_tokens: self
+                    .input_tokens
+                    .saturating_add(self.cache_read_input_tokens)
+                    .saturating_add(self.cache_write_input_tokens),
                 output_tokens: self.output_tokens,
                 cache_read_input_tokens: self.cache_read_input_tokens,
                 cache_write_input_tokens: self.cache_write_input_tokens,
@@ -788,8 +799,19 @@ impl<'a> AnthropicSseAccumulator<'a> {
     }
 }
 
+// Only an opted-in stream requires the Messages protocol's terminal event.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MessagePhase {
+    AwaitingStart,
+    Content,
+    Finalizing,
+    Stopped,
+}
+
 struct AnthropicStreamEmitter<'a> {
     accumulator: AnthropicSseAccumulator<'a>,
+    phase: MessagePhase,
+    served_model: Option<String>,
     active: bool,
     pending: Vec<u8>,
 }
@@ -798,27 +820,41 @@ impl<'a> AnthropicStreamEmitter<'a> {
     fn new(model: &str, api_key: &str, provider_sink: &'a dyn ProviderStreamSink) -> Self {
         Self {
             accumulator: AnthropicSseAccumulator::new(model, api_key, Some(provider_sink)),
+            phase: MessagePhase::AwaitingStart,
+            served_model: None,
             active: false,
             pending: Vec::new(),
         }
     }
 
     fn finish(mut self) -> Result<ProviderResponse, ProviderError> {
-        if self.active && !self.pending.is_empty() {
+        if self.active && !self.is_complete() && !self.pending.is_empty() {
             let line = std::mem::take(&mut self.pending);
             self.process_line_bytes(line)?;
         }
-        Ok(self.accumulator.finish())
+        if !self.is_complete() {
+            return Err(ProviderError::Other(
+                "Anthropic stream ended without message_stop".into(),
+            ));
+        }
+        let mut reply = self.accumulator.finish();
+        if let Some(model) = self.served_model {
+            reply.model = model;
+        }
+        Ok(reply)
     }
 
     fn push_bytes(&mut self, chunk: &[u8]) -> Result<(), ProviderError> {
-        if !self.active {
+        if !self.active || self.is_complete() {
             return Ok(());
         }
         self.pending.extend_from_slice(chunk);
         while let Some(pos) = self.pending.iter().position(|b| *b == b'\n') {
             let line = self.pending.drain(..=pos).collect::<Vec<_>>();
             self.process_line_bytes(line)?;
+            if self.is_complete() {
+                break;
+            }
         }
         Ok(())
     }
@@ -833,7 +869,56 @@ impl<'a> AnthropicStreamEmitter<'a> {
     }
 
     fn process_line(&mut self, line: &str) -> Result<(), ProviderError> {
-        self.accumulator.process_line(line)
+        use MessagePhase::*;
+
+        let Some(event) = sse_event(line)? else {
+            return Ok(());
+        };
+        let invalid = || ProviderError::Other("invalid Anthropic stream message boundaries".into());
+        match event["type"].as_str() {
+            Some("message_start") => {
+                let message = &event["message"];
+                if self.phase != AwaitingStart
+                    || message["id"].as_str().is_none_or(|id| id.trim().is_empty())
+                    || message.get("type").is_some_and(|kind| kind != "message")
+                    || message.get("role").is_some_and(|role| role != "assistant")
+                {
+                    return Err(invalid());
+                }
+                self.served_model = message["model"]
+                    .as_str()
+                    .filter(|model| !model.trim().is_empty())
+                    .map(String::from);
+                self.phase = Content;
+            }
+            Some("content_block_start" | "content_block_delta" | "content_block_stop")
+                if self.phase != Content =>
+            {
+                return Err(invalid());
+            }
+            Some("message_delta") => {
+                let reason = &event["delta"]["stop_reason"];
+                if !matches!(self.phase, Content | Finalizing)
+                    || !(reason.is_null() || reason.is_string())
+                {
+                    return Err(invalid());
+                }
+                self.phase = Finalizing;
+            }
+            Some("message_stop") => {
+                let reason = self.accumulator.stop_reason.as_deref().unwrap_or_default();
+                if self.phase != Finalizing
+                    || reason.trim().is_empty()
+                    || (reason == "tool_use" && !self.accumulator.pending_tool_blocks.is_empty())
+                {
+                    return Err(invalid());
+                }
+                self.phase = Stopped;
+            }
+            // Errors, pings and extension events can arrive outside a message.
+            _ => {}
+        }
+        self.accumulator.process_event(event)
     }
 }
 
@@ -852,6 +937,10 @@ impl HttpStreamSink for AnthropicStreamEmitter<'_> {
 
     fn chunk(&mut self, chunk: &[u8]) -> Result<(), ProviderError> {
         self.push_bytes(chunk)
+    }
+
+    fn is_complete(&self) -> bool {
+        self.phase == MessagePhase::Stopped
     }
 }
 
@@ -1129,7 +1218,8 @@ impl StreamingProvider for AnthropicProvider {
             Err(e) => return Box::pin(async move { Err(e) }),
         };
         let max_tokens = output_cap::request_max_tokens(budget, self.max_output_tokens);
-        let api_req = self.request(messages, tools, max_tokens);
+        let mut api_req = self.request(messages, tools, max_tokens);
+        api_req.stream = true;
         let body = match api_req.body() {
             Ok(b) => b,
             Err(e) => {
