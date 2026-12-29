@@ -5,11 +5,11 @@
 use std::collections::HashMap;
 
 use serde_json::Value;
-use simulacra_types::{ProviderStreamEvent, ProviderStreamSink};
+use simulacra_types::ProviderStreamEvent;
 
 use crate::{
     ProviderError, ProviderResponse,
-    native::{Request, Wire, malformed},
+    native::{Events, Request, Wire, malformed},
 };
 
 mod decode;
@@ -56,7 +56,7 @@ impl Wire for Responses {
     fn event(
         &mut self,
         mut event: Value,
-        sink: &dyn ProviderStreamSink,
+        sink: &mut Events<'_>,
     ) -> Result<Option<ProviderResponse>, ProviderError> {
         let index = || event["output_index"].as_u64().ok_or_else(malformed);
         let item = &event["item"];

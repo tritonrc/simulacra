@@ -5,13 +5,13 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde_json::Value;
-use simulacra_types::{ProviderError, ProviderResponse, ProviderStreamEvent, ProviderStreamSink};
+use simulacra_types::{ProviderError, ProviderResponse, ProviderStreamEvent};
 
 use super::{
     parse,
     response::{self, Interaction, Step, Usage},
 };
-use crate::native::malformed;
+use crate::native::{Events, malformed};
 
 #[derive(Default)]
 pub(super) struct Stream {
@@ -41,7 +41,7 @@ impl Stream {
     pub(super) fn event(
         &mut self,
         mut event: Value,
-        sink: &dyn ProviderStreamSink,
+        sink: &mut Events<'_>,
     ) -> Result<Option<ProviderResponse>, ProviderError> {
         let index = || event["index"].as_u64().ok_or_else(malformed);
         let kind = event.get("event_type").unwrap_or(&event["type"]).as_str();
@@ -111,7 +111,7 @@ impl Stream {
     fn finish(
         mut self,
         mut interaction: Interaction,
-        sink: &dyn ProviderStreamSink,
+        sink: &mut Events<'_>,
     ) -> Result<ProviderResponse, ProviderError> {
         if self.id.as_ref().is_some_and(|id| id != &interaction.id) {
             return Err(malformed());
@@ -173,7 +173,7 @@ impl Pending {
         &mut self,
         index: u64,
         delta: StepDelta,
-        sink: &dyn ProviderStreamSink,
+        sink: &mut Events<'_>,
     ) -> Result<(), ProviderError> {
         match (&mut self.step, delta) {
             (Step::ModelOutput { content }, StepDelta::Text { text }) => {
@@ -213,7 +213,7 @@ impl Pending {
         index: u64,
         terminal: Option<Step>,
         cutoff: bool,
-        sink: &dyn ProviderStreamSink,
+        sink: &mut Events<'_>,
     ) -> Result<Step, ProviderError> {
         let Step::FunctionCall {
             id,
@@ -314,7 +314,7 @@ fn merge_signature(slot: &mut Option<String>, signature: String) -> Result<(), P
     Ok(())
 }
 
-fn emit_step(index: u64, step: &Step, terminal: bool, sink: &dyn ProviderStreamSink) {
+fn emit_step(index: u64, step: &Step, terminal: bool, sink: &mut Events<'_>) {
     match step {
         Step::ModelOutput { content } if !content.is_empty() => {
             sink.emit(ProviderStreamEvent::TextDelta {
@@ -348,7 +348,7 @@ fn awaiting_args(start: &Option<Value>) -> bool {
         .is_none_or(|v| v.as_object().is_some_and(|args| args.is_empty()))
 }
 
-fn emit_args(index: u64, arguments_delta: String, sink: &dyn ProviderStreamSink) {
+fn emit_args(index: u64, arguments_delta: String, sink: &mut Events<'_>) {
     sink.emit(ProviderStreamEvent::ToolCallDelta {
         index,
         tool_call_id: None,

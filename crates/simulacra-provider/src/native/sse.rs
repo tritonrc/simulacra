@@ -3,12 +3,12 @@
 
 use reqwest::{Response, header::CONTENT_TYPE};
 use serde_json::Value;
-use simulacra_types::{ProviderError, ProviderStreamSink};
+use simulacra_types::ProviderError;
 
-use super::{Reply, Wire, malformed};
+use super::{Events, Reply, Wire, malformed};
 use crate::transport;
 
-pub(super) async fn read<W: Wire>(mut response: Response, sink: &dyn ProviderStreamSink) -> Reply {
+pub(super) async fn read<W: Wire>(mut response: Response, mut sink: Events<'_>) -> Reply {
     let is_sse = response
         .headers()
         .get(CONTENT_TYPE)
@@ -34,7 +34,7 @@ pub(super) async fn read<W: Wire>(mut response: Response, sink: &dyn ProviderStr
             if !(after_cr && byte == b'\n') {
                 if byte == b'\n' || byte == b'\r' {
                     if let Some(event) = frame.line(&line)?
-                        && let Some(reply) = state.event(event, sink)?
+                        && let Some(reply) = state.event(event, &mut sink)?
                     {
                         return Ok(reply);
                     }
