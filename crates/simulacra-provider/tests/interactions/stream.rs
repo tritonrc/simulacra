@@ -196,6 +196,39 @@ async fn terminal_steps_recover_partial_arguments_for_tool_use() {
 }
 
 #[tokio::test]
+async fn terminal_function_call_requires_arguments_even_with_complete_deltas() {
+    let call_without_arguments = json!({"type":"function_call","id":"a","name":"lookup"});
+    let mut final_interaction =
+        interaction("requires_action", vec![call_without_arguments.clone()]);
+    let steps = final_interaction
+        .as_object_mut()
+        .unwrap()
+        .remove("steps")
+        .unwrap();
+    let mut events = [
+        start(0, call_without_arguments),
+        delta(0, json!({"type":"arguments_delta","arguments":"{\"q\":"})),
+        delta(0, json!({"type":"arguments_delta","arguments":"\"one\"}"})),
+        stop(0, usage()),
+        terminal(final_interaction.clone()),
+    ];
+    let reply = reconcile(&events, &Events::default()).await.unwrap();
+    assert_eq!(reply.finish_reason, FinishReason::ToolUse);
+    let [call] = reply.message.tool_calls.as_slice() else {
+        panic!("expected one call assembled from deltas");
+    };
+    assert_eq!(call.arguments, json!({"q":"one"}));
+
+    final_interaction["steps"] = steps;
+    events[4] = terminal(final_interaction);
+    let result = reconcile(&events, &Events::default()).await;
+    assert!(
+        matches!(&result, Err(ProviderError::Other(message)) if message.starts_with("invalid provider response")),
+        "expected malformed response, got {result:?}"
+    );
+}
+
+#[tokio::test]
 async fn conflicting_streamed_calls_are_rejected() {
     let a = call("a", "lookup", json!({"q":"one"}));
     let tools = [tool("lookup")];
@@ -220,6 +253,14 @@ async fn conflicting_streamed_calls_are_rejected() {
                     "requires_action",
                     vec![call("a", "lookup", json!({"q":"two"}))],
                 )),
+            ]),
+        ),
+        (
+            "partial arguments differ by a byte",
+            streamed(&[
+                start(0, call("a", "lookup", json!({}))),
+                delta(0, json!({"type":"arguments_delta","arguments":"{\"q\": "})),
+                terminal(interaction("requires_action", vec![a.clone()])),
             ]),
         ),
         (
@@ -268,6 +309,12 @@ async fn eof_in_band_error_and_malformed_streamed_arguments_cannot_succeed() {
                 json!({"type":"arguments_delta","arguments":"{\"secret-argument\":"}),
             ),
             stop(0, usage()),
+            terminal.clone(),
+        ]),
+        streamed(&[
+            start(0, json!({"type":"function_call","id":"a","name":"lookup"})),
+            delta(0, json!({"type":"arguments_delta","arguments":""})),
+            stop(0, usage()),
             terminal,
         ]),
     ] {
@@ -296,64 +343,260 @@ async fn reconcile(events: &[Value], sink: &Events) -> Result<ProviderResponse, 
     result
 }
 
+#[tokio::test]
+async fn lifecycle_event_error_rejects_later_success_with_typed_diagnostic() {
+    let mut events = [
+        event(
+            "interaction.created",
+            json!({"interaction":{"id":"v1_fixture","status":"in_progress","model":RESPONSE_MODEL}}),
+        ),
+        event(
+            "interaction.status_update",
+            json!({"interaction_id":"v1_fixture","status":"in_progress"}),
+        ),
+        start(0, json!({"type":"model_output"})),
+        delta(0, json!({"type":"text","text":"Hello"})),
+        stop(0, usage()),
+        terminal(interaction(
+            "completed",
+            vec![text_step("model_output", "Hello")],
+        )),
+    ];
+    for event in &mut events[..3] {
+        event["error"] = Value::Null;
+    }
+    let reply = reconcile(&events, &Events::default()).await.unwrap();
+    assert_eq!(reply.finish_reason, FinishReason::EndTurn);
+    assert_eq!(reply.message.content, "Hello");
+
+    for (index, event) in events[..3].iter().enumerate() {
+        let kind = event["event_type"].as_str().unwrap();
+        let mut events = events.clone();
+        events[index]["error"] = json!({"code":"urn:fixture:UNAVAILABLE","message":KEY});
+        let sink = Events::default();
+        let error = reconcile(&events, &sink).await.expect_err(kind);
+        assert!(
+            matches!(&error, ProviderError::ServerError(_)),
+            "{kind}: {error:?}"
+        );
+        assert!(error.is_retryable(), "{kind}");
+        assert!(!error.to_string().contains(KEY), "{kind}");
+        assert!(!format!("{error:?}").contains(KEY), "{kind}");
+        assert!(sink.0.into_inner().unwrap().is_empty(), "{kind}");
+    }
+}
+
+#[tokio::test]
+async fn annotation_updates_usage_without_visible_text_and_null_keeps_totals() {
+    let mut final_interaction = interaction("completed", vec![text_step("model_output", "Hello!")]);
+    final_interaction.as_object_mut().unwrap().remove("usage");
+    let events = [
+        start(0, json!({"type":"model_output"})),
+        event(
+            "step.delta",
+            json!({
+                "index":0,"delta":{"type":"text","text":"Hello"},
+                "metadata":{"total_usage":{"total_input_tokens":20,"total_output_tokens":1}}
+            }),
+        ),
+        event(
+            "step.delta",
+            json!({
+                "index":0,
+                "delta":{
+                    "type":"text_annotation_delta",
+                    "annotation":{"type":"url_citation","url":"https://example.com","start_index":0,"end_index":5}
+                },
+                "metadata":{"total_usage":usage()}
+            }),
+        ),
+        event(
+            "step.delta",
+            json!({
+                "index":0,"delta":{"type":"text","text":"!"},
+                "metadata":{"total_usage":null}
+            }),
+        ),
+        stop(0, Value::Null),
+        terminal(final_interaction),
+    ];
+    let sink = Events::default();
+    let reply = reconcile(&events, &sink).await.unwrap();
+    assert_eq!(reply.finish_reason, FinishReason::EndTurn);
+    assert_eq!(reply.message.content, "Hello!");
+    assert_usage(&reply);
+    assert_eq!(
+        sink.0.into_inner().unwrap(),
+        [
+            ProviderStreamEvent::TextDelta {
+                text: "Hello".into()
+            },
+            ProviderStreamEvent::TextDelta { text: "!".into() },
+        ]
+    );
+}
+
 const PARTIAL_ARGUMENTS: &str = "{\"q\":";
 
-fn cutoff_prefix() -> Vec<Value> {
+fn cutoff_prefix(call_index: u64) -> Vec<Value> {
     vec![
         start(0, json!({"type":"model_output"})),
         delta(0, json!({"type":"text","text":"Hel"})),
-        stop(0, usage()),
-        start(1, call("a", "lookup", json!({}))),
+        stop(0, json!({"total_input_tokens":20,"total_output_tokens":1})),
+        start(call_index, call("a", "lookup", json!({}))),
         delta(
-            1,
+            call_index,
             json!({"type":"arguments_delta","arguments":PARTIAL_ARGUMENTS}),
         ),
     ]
 }
 
 #[tokio::test]
-async fn incomplete_stream_emits_missing_text_without_completing_partial_arguments() {
-    let mut events = cutoff_prefix();
-    events.push(terminal(interaction(
-        "incomplete",
-        vec![
-            text_step("model_output", "Hello"),
-            call("a", "lookup", json!({"q":"one"})),
-        ],
-    )));
-    let sink = Events::default();
-    let reply = reconcile(&events, &sink).await.unwrap();
+async fn terminal_snapshots_reject_other_step_omissions() {
+    let output = text_step("model_output", "Hello");
+    let mut stopped_call = cutoff_prefix(1);
+    stopped_call.extend([
+        delta(1, json!({"type":"arguments_delta","arguments":"\"one\"}"})),
+        stop(1, usage()),
+    ]);
+    for (case, mut events, status, steps) in [
+        (
+            "completed drops call",
+            cutoff_prefix(1),
+            "completed",
+            vec![output.clone()],
+        ),
+        (
+            "incomplete drops text",
+            cutoff_prefix(1),
+            "incomplete",
+            vec![],
+        ),
+        (
+            "incomplete drops call after an index gap",
+            cutoff_prefix(2),
+            "incomplete",
+            vec![output.clone()],
+        ),
+        (
+            "incomplete drops stopped call",
+            stopped_call,
+            "incomplete",
+            vec![output],
+        ),
+        (
+            "requires_action has empty steps after a stopped call",
+            vec![
+                start(0, call("a", "lookup", json!({"q":"one"}))),
+                stop(0, usage()),
+            ],
+            "requires_action",
+            vec![],
+        ),
+    ] {
+        events.push(terminal(interaction(status, steps)));
+        assert!(
+            reconcile(&events, &Events::default()).await.is_err(),
+            "{case}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn incomplete_stream_preserves_text_with_an_interrupted_call() {
+    let output = text_step("model_output", "Hello");
+    for (case, final_interaction, expected_text) in [
+        (
+            "call omitted",
+            interaction("incomplete", vec![output.clone()]),
+            vec!["Hel", "lo"],
+        ),
+        (
+            "call included",
+            interaction(
+                "incomplete",
+                vec![output, call("a", "lookup", json!({"q":"one"}))],
+            ),
+            vec!["Hel", "lo"],
+        ),
+        ("no steps field", incomplete_without_steps(), vec!["Hel"]),
+    ] {
+        let mut events = cutoff_prefix(1);
+        events.push(terminal(final_interaction));
+        let sink = Events::default();
+        let reply = reconcile(&events, &sink)
+            .await
+            .unwrap_or_else(|error| panic!("{case}: {error:?}"));
+        assert_eq!(reply.finish_reason, FinishReason::MaxTokens);
+        assert_eq!(reply.message.content, expected_text.concat());
+        assert!(reply.message.tool_calls.is_empty());
+        assert_usage(&reply);
+
+        let mut text = Vec::new();
+        let mut call_deltas = Vec::new();
+        for event in sink.0.into_inner().unwrap() {
+            match event {
+                ProviderStreamEvent::TextDelta { text: part } => text.push(part),
+                ProviderStreamEvent::ToolCallDelta {
+                    index,
+                    tool_call_id,
+                    name,
+                    arguments_delta,
+                } => call_deltas.push((index, tool_call_id, name, arguments_delta)),
+                _ => {}
+            }
+        }
+        assert_eq!(text, expected_text);
+        assert_eq!(
+            call_deltas,
+            [
+                (
+                    1,
+                    Some("a".to_owned()),
+                    Some("lookup".to_owned()),
+                    String::new()
+                ),
+                (1, None, None, PARTIAL_ARGUMENTS.to_owned()),
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn incomplete_stream_preserves_text_with_two_omitted_interrupted_calls() {
+    let mut events = cutoff_prefix(1);
+    events.extend([
+        start(2, call("b", "lookup", json!({}))),
+        delta(
+            2,
+            json!({"type":"arguments_delta","arguments":PARTIAL_ARGUMENTS}),
+        ),
+        terminal(interaction(
+            "incomplete",
+            vec![text_step("model_output", "Hello")],
+        )),
+    ]);
+    let reply = reconcile(&events, &Events::default()).await.unwrap();
     assert_eq!(reply.finish_reason, FinishReason::MaxTokens);
     assert_eq!(reply.message.content, "Hello");
     assert!(reply.message.tool_calls.is_empty());
     assert_usage(&reply);
+}
 
-    let mut text = Vec::new();
-    let mut call_deltas = Vec::new();
-    for event in sink.0.into_inner().unwrap() {
-        match event {
-            ProviderStreamEvent::TextDelta { text: part } => text.push(part),
-            ProviderStreamEvent::ToolCallDelta {
-                index,
-                tool_call_id,
-                name,
-                arguments_delta,
-            } => call_deltas.push((index, tool_call_id, name, arguments_delta)),
-            _ => {}
-        }
-    }
-    assert_eq!(text, ["Hel", "lo"]);
-    assert_eq!(
-        call_deltas,
-        [
-            (
-                1,
-                Some("a".to_owned()),
-                Some("lookup".to_owned()),
-                String::new()
-            ),
-            (1, None, None, PARTIAL_ARGUMENTS.to_owned()),
-        ]
+fn incomplete_without_steps() -> Value {
+    let mut final_interaction = interaction("incomplete", vec![]);
+    final_interaction.as_object_mut().unwrap().remove("steps");
+    final_interaction
+}
+
+#[tokio::test]
+async fn incomplete_stream_without_steps_rejects_an_index_gap() {
+    let mut events = cutoff_prefix(2);
+    events.push(terminal(incomplete_without_steps()));
+    let result = reconcile(&events, &Events::default()).await;
+    assert!(
+        matches!(&result, Err(ProviderError::Other(message)) if message.starts_with("invalid provider response")),
+        "expected malformed response, got {result:?}"
     );
 }
 
@@ -392,7 +635,7 @@ async fn incomplete_stream_rejects_conflicting_terminal_steps() {
             call("a", "lookup", json!({"q":"one"})),
         ];
         steps[index] = conflicting_step;
-        let mut events = cutoff_prefix();
+        let mut events = cutoff_prefix(1);
         events.push(terminal(interaction("incomplete", steps)));
         let result = reconcile(&events, &Events::default()).await;
         assert!(
@@ -417,7 +660,7 @@ async fn terminal_reconciliation_errors_return_no_dispatchable_reply() {
             "conflicting signature",
             Some(("thought", &signature, &thought)),
         ),
-        ("empty steps", None),
+        ("omitted trailing call with a valid retained call", None),
     ] {
         let mut events = vec![start(0, valid.clone()), stop(0, usage())];
         let steps = if let Some((kind, fragment, step)) = mismatch {
@@ -428,7 +671,8 @@ async fn terminal_reconciliation_errors_return_no_dispatchable_reply() {
             ]);
             vec![valid.clone(), step.clone()]
         } else {
-            vec![]
+            events.push(start(1, call("b", "lookup", json!({"q":"two"}))));
+            vec![valid.clone()]
         };
         events.push(terminal(interaction("requires_action", steps)));
         assert!(

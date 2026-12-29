@@ -118,7 +118,10 @@ fn text_step(kind: &str, text: &str) -> Value {
 
 fn image_part(source: &Value) -> Value {
     if let Some((mime, data)) = inline_image(source)
-        && !mime.trim().is_empty()
+        && matches!(
+            mime,
+            "image/png" | "image/jpeg" | "image/webp" | "image/heic" | "image/heif" | "image/gif"
+        )
         && is_base64(data)
     {
         return json!({"type": "image", "mime_type": mime, "data": data});
