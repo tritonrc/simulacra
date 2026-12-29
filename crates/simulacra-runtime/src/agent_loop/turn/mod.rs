@@ -215,7 +215,23 @@ impl AgentLoop {
             self.sent_hints.restore(&mut compacted);
             compacted.extend(hint.clone());
             let step = StepContext::new(compacted, tool_defs);
-            self.call_provider(&step, &active_turn).await
+            let outcome = self.call_provider(&step, &active_turn).await;
+            // A delivered rejection still costs tokens, even if a concurrent
+            // governance kill takes precedence over the provider error below.
+            if let Err(RuntimeError::Provider(error)) = &outcome
+                && let Some(usage) = error.rejected_usage()
+            {
+                self.charge_usage(usage, &budget_before_operation, false);
+                if let Some(pipeline) = &self.pipeline {
+                    pipeline.observe_rejected_usage(
+                        &self.config.agent_id.0,
+                        &self.config.model,
+                        profile.map(|profile| profile.provider_name),
+                        usage,
+                    );
+                }
+            }
+            outcome
         };
 
         // Check before propagating a provider cancellation/error so an
@@ -305,12 +321,7 @@ impl AgentLoop {
             assistant_message: Some(response.message.clone()),
         })?;
 
-        self.budget.used_tokens = self
-            .budget
-            .used_tokens
-            .saturating_add(response.token_usage.total());
-        self.budget.used_turns += 1;
-        self.merge_budget_into_mirror(&budget_before_operation);
+        self.charge_usage(&response.token_usage, &budget_before_operation, true);
 
         let remaining_turns = self.budget.max_turns.saturating_sub(self.budget.used_turns);
         let remaining_tokens = self
@@ -328,19 +339,6 @@ impl AgentLoop {
             "budget remaining"
         );
         tracing::info!(simulacra.agent.turns = 1u64, "agent turn completed");
-
-        {
-            let meters = RuntimeMeters::get();
-            let attrs = &[
-                KeyValue::new("simulacra.agent.id", self.config.agent_id.0.clone()),
-                KeyValue::new("gen_ai.request.model", self.config.model.clone()),
-            ];
-            meters.turns_counter.add(1, attrs);
-            meters
-                .budget_tokens_used
-                .add(response.token_usage.total(), attrs);
-            meters.budget_turns_used.add(1, attrs);
-        }
 
         // The provider reply has already been received and charged. Replayed
         // results take precedence until dispatch reaches a live call.
@@ -400,6 +398,26 @@ impl AgentLoop {
             token_usage: response.token_usage,
             budget_exhausted: None,
         })
+    }
+
+    fn charge_usage(&mut self, usage: &TokenUsage, before: &ResourceBudget, completed_turn: bool) {
+        let tokens = usage.total();
+        self.budget.used_tokens = self.budget.used_tokens.saturating_add(tokens);
+        if completed_turn {
+            self.budget.used_turns += 1;
+        }
+        self.merge_budget_into_mirror(before);
+
+        let meters = RuntimeMeters::get();
+        let attrs = &[
+            KeyValue::new("simulacra.agent.id", self.config.agent_id.0.clone()),
+            KeyValue::new("gen_ai.request.model", self.config.model.clone()),
+        ];
+        meters.budget_tokens_used.add(tokens, attrs);
+        if completed_turn {
+            meters.turns_counter.add(1, attrs);
+            meters.budget_turns_used.add(1, attrs);
+        }
     }
 
     /// Advance the per-loop journal cursor and surface the first new spawn kill.

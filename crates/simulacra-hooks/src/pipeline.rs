@@ -84,6 +84,19 @@ impl HookPipeline {
             .unwrap_or_default()
     }
 
+    /// Notify LLM observers in registration order without running the after phase.
+    pub fn observe_rejected_usage(
+        &self,
+        agent_id: &str,
+        request_model: &str,
+        request_provider: Option<&'static str>,
+        usage: &simulacra_types::TokenUsage,
+    ) {
+        for hook in self.hooks(Operation::Llm) {
+            hook.observe_rejected_usage(agent_id, request_model, request_provider, usage);
+        }
+    }
+
     /// Run before-phase hooks in config order (first-deny-wins).
     ///
     /// Returns the final verdict and the (possibly modified) context.
