@@ -55,7 +55,7 @@ pub fn provider_failure(error: &ProviderError) -> ProviderFailure {
         {
             Failure::Transport
         }
-        ProviderError::Other(_) => Failure::Other,
+        ProviderError::UnofferedTool { .. } | ProviderError::Other(_) => Failure::Other,
     }
 }
 

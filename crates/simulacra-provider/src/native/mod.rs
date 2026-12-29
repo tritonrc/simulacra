@@ -98,11 +98,11 @@ impl<W: Wire> Native<W> {
         let provider = self.profile.provider_name;
         let span = telemetry::span(provider, &self.model);
         let call = async move {
-            let mut attempt = telemetry::Attempt::default();
+            let mut started = None;
             let result = self
-                .send(messages, tools, budget, forced, sink, &mut attempt)
+                .send(messages, tools, budget, forced, sink, &mut started)
                 .await;
-            telemetry::record(provider, &self.model, attempt, &result);
+            telemetry::record(provider, &self.model, started, &result);
             result
         };
         Box::pin(call.instrument(span))
@@ -115,7 +115,7 @@ impl<W: Wire> Native<W> {
         budget: &ResourceBudget,
         forced: Option<&str>,
         sink: Option<&dyn ProviderStreamSink>,
-        attempt: &mut telemetry::Attempt,
+        started: &mut Option<Instant>,
     ) -> Reply {
         budget.check_budget()?;
         let max_output_tokens = (budget.max_tokens != 0).then(|| {
@@ -171,12 +171,12 @@ impl<W: Wire> Native<W> {
             .build()
             .map_err(send_error)?;
         // Local rejections still have a chat span, but no HTTP latency.
-        attempt.started = Some(Instant::now());
+        *started = Some(Instant::now());
         let response = self.client.execute(request).await.map_err(send_error)?;
         if !response.status().is_success() {
             return Err(http_error::<W>(response).await);
         }
-        let mut reply = if let Some(sink) = sink {
+        let reply = if let Some(sink) = sink {
             sse::read::<W>(response, names.events(sink)).await?
         } else {
             let bytes = response
@@ -185,14 +185,7 @@ impl<W: Wire> Native<W> {
                 .map_err(transport::read_error("response body"))?;
             W::decode(serde_json::from_slice(&bytes).map_err(|_| malformed())?)?
         };
-        // The terminal decoder validated usage even if the tool choice is
-        // rejected. Only these counts may survive a rejected reply.
-        attempt.tokens = Some((
-            reply.token_usage.input_tokens,
-            reply.token_usage.output_tokens,
-        ));
-        names.restore(&mut reply.message)?;
-        Ok(reply)
+        names.restore(reply)
     }
 }
 

@@ -97,11 +97,22 @@ pub enum ProviderError {
     /// argument text, only its length.
     #[error("tool '{tool_name}' sent unparseable input ({raw_len} bytes)")]
     MalformedToolInput { tool_name: String, raw_len: usize },
+    /// A decoded reply requested an unoffered tool. Keep only its verified usage.
+    #[error("other: provider returned a function not offered in this request")]
+    UnofferedTool { usage: TokenUsage },
     #[error("other: {0}")]
     Other(String),
 }
 
 impl ProviderError {
+    /// Verified token counts from a complete reply rejected by the adapter.
+    pub fn rejected_usage(&self) -> Option<&TokenUsage> {
+        match self {
+            Self::UnofferedTool { usage } => Some(usage),
+            _ => None,
+        }
+    }
+
     /// Classify an HTTP status code and message into a typed error.
     pub fn classify(status: u16, message: impl Into<String>) -> Self {
         let msg = message.into();

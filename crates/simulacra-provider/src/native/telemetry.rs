@@ -5,12 +5,6 @@ use tracing::{Span, field::Empty};
 
 use crate::{ProviderError, meters::ChatMeters};
 
-#[derive(Default)]
-pub(super) struct Attempt {
-    pub started: Option<Instant>,
-    pub tokens: Option<(u64, u64)>,
-}
-
 pub(super) fn span(provider: &'static str, model: &str) -> Span {
     tracing::info_span!(
         "chat",
@@ -27,8 +21,13 @@ pub(super) fn span(provider: &'static str, model: &str) -> Span {
     )
 }
 
-pub(super) fn record(provider: &'static str, model: &str, attempt: Attempt, result: &super::Reply) {
-    let duration = attempt.started.map(|start| start.elapsed());
+pub(super) fn record(
+    provider: &'static str,
+    model: &str,
+    started: Option<Instant>,
+    result: &super::Reply,
+) {
+    let duration = started.map(|start| start.elapsed());
     let mut attrs = vec![
         KeyValue::new("gen_ai.operation.name", "chat"),
         KeyValue::new("gen_ai.request.model", model.to_owned()),
@@ -45,7 +44,7 @@ pub(super) fn record(provider: &'static str, model: &str, attempt: Attempt, resu
             ProviderError::Transport(_) => "transport",
             ProviderError::BudgetExhausted(_) => "budget_exhausted",
             ProviderError::MalformedToolInput { .. } => "malformed_tool_input",
-            ProviderError::Other(_) => "other",
+            ProviderError::UnofferedTool { .. } | ProviderError::Other(_) => "other",
         };
         Span::current().record("error.type", error_type);
         if err.is_retryable() {
@@ -60,9 +59,12 @@ pub(super) fn record(provider: &'static str, model: &str, attempt: Attempt, resu
     meters
         .duration_histogram
         .record(duration.as_secs_f64() * 1000.0, &attrs);
-    let Some((input, output)) = attempt.tokens else {
-        return;
+    let usage = match result {
+        Ok(reply) => Some(&reply.token_usage),
+        Err(error) => error.rejected_usage(),
     };
+    let Some(usage) = usage else { return };
+    let (input, output) = (usage.input_tokens, usage.output_tokens);
     let span = Span::current();
     span.record("gen_ai.usage.input_tokens", input);
     span.record("gen_ai.usage.output_tokens", output);

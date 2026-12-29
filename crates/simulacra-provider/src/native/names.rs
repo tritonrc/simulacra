@@ -7,7 +7,8 @@ use std::{
 };
 
 use simulacra_types::{
-    Message, ProviderError, ProviderStreamEvent, ProviderStreamSink, ToolDefinition,
+    Message, ProviderError, ProviderResponse, ProviderStreamEvent, ProviderStreamSink,
+    ToolDefinition,
 };
 
 pub(crate) struct ToolNames {
@@ -71,16 +72,16 @@ impl ToolNames {
         }
     }
 
-    pub(super) fn restore(&self, message: &mut Message) -> Result<(), ProviderError> {
-        for call in &mut message.tool_calls {
-            let name = self.offered.get(&call.name).ok_or_else(|| {
-                ProviderError::Other(
-                    "provider returned a function not offered in this request".into(),
-                )
-            })?;
+    pub(super) fn restore(&self, mut reply: ProviderResponse) -> super::Reply {
+        for call in &mut reply.message.tool_calls {
+            let Some(name) = self.offered.get(&call.name) else {
+                return Err(ProviderError::UnofferedTool {
+                    usage: reply.token_usage,
+                });
+            };
             call.name.clone_from(name);
         }
-        Ok(())
+        Ok(reply)
     }
 
     pub(super) fn events<'a>(&'a self, sink: &'a dyn ProviderStreamSink) -> Events<'a> {

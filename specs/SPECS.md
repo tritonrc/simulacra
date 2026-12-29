@@ -61,3 +61,4 @@
 | [S089](S089-anthropic-stream-requests.md) | Request streaming when a bound Anthropic agent streams | Active | `simulacra-provider` |
 | [S090](S090-provider-feature-tests.md) | Test provider features independently | Active | `simulacra-provider` |
 | [S091](S091-anthropic-stream-integrity.md) | Validate tool identity and usage in Anthropic streams | Active | `simulacra-provider` |
+| [S092](S092-rejected-response-usage.md) | Carry verified usage out of a rejected model reply | Active | `simulacra-provider`, `simulacra-types` |

@@ -166,7 +166,9 @@ async fn explicit_model_profiles_and_budget_reach_the_v1_endpoint() {
             .await,
         chat_stream(&*agent, &mut budget).await,
     ] {
-        assert!(matches!(outcome, Err(ProviderError::BudgetExhausted(_))));
+        let error = outcome.unwrap_err();
+        assert!(matches!(&error, ProviderError::BudgetExhausted(_)));
+        assert!(error.rejected_usage().is_none());
     }
     assert!(fake.requests.lock().unwrap().is_empty());
 
@@ -318,6 +320,7 @@ async fn buffered_and_streamed_terminal_outcomes_prevent_partial_tool_use() {
                     Some(reply.finish_reason)
                 }
                 Err(error) => {
+                    assert!(error.rejected_usage().is_none(), "{context}");
                     let rendered = format!("{error:?}");
                     assert!(!rendered.contains(KEY), "{context}");
                     assert!(
@@ -349,7 +352,8 @@ async fn buffered_completed_response_validates_usage() {
         response["usage"] = usage;
         let fake = upstream(response);
         let agent = resolved(&fake.base_url()).agent();
-        assert!(chat(&*agent, &mut fresh_budget()).await.is_err(), "{case}");
+        let error = chat(&*agent, &mut fresh_budget()).await.expect_err(case);
+        assert!(error.rejected_usage().is_none(), "{case}");
     }
 
     let mut response = interaction("completed", vec![text_step("model_output", "hello")]);
