@@ -49,6 +49,50 @@ fn bound_agent_profiles_report_the_selected_provider_label() {
     }
 }
 
+#[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
+#[test]
+fn direct_model_references_follow_enabled_provider_features() {
+    use simulacra_provider::{ModelError, ModelRef};
+
+    for (enabled, provider, model, credential_key) in [
+        (
+            cfg!(feature = "anthropic"),
+            "anthropic",
+            "claude-opus-5",
+            "ANTHROPIC_API_KEY",
+        ),
+        (
+            cfg!(feature = "openai"),
+            "openai",
+            "gpt-5",
+            "OPENAI_API_KEY",
+        ),
+        (
+            cfg!(feature = "gemini"),
+            "gemini",
+            "gemini-3",
+            "GEMINI_API_KEY",
+        ),
+    ] {
+        let route = format!("{provider}/{model}");
+        let parsed = route.parse::<ModelRef>();
+        if enabled {
+            let reference = parsed.unwrap_or_else(|error| panic!("parse {route}: {error}"));
+            assert_eq!(reference.credential_key(), credential_key, "{route}");
+            let binding = reference
+                .bind("test-key")
+                .unwrap_or_else(|error| panic!("bind {route}: {error}"));
+            assert_eq!(binding.provider_name(), provider, "{route}");
+            assert_eq!(binding.model(), model, "{route}");
+        } else {
+            assert!(
+                matches!(parsed, Err(ModelError::UnsupportedProvider)),
+                "{route}: expected UnsupportedProvider, got {parsed:?}"
+            );
+        }
+    }
+}
+
 #[cfg(feature = "anthropic")]
 #[test]
 fn legacy_claude_prefix_accepts_a_suffix_the_profile_rejects() {

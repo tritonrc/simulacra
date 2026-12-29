@@ -1,6 +1,8 @@
 //! A persisted history with a late, repeated tool result reaches an
 //! OpenAI-compatible gateway as a valid tool sequence.
 
+#![cfg(feature = "openai")]
+
 mod support;
 
 use simulacra_provider::{OpenAiConfig, OpenAiProvider, Provider};

@@ -1,6 +1,8 @@
 //! Where a gateway credential could escape: a redirect to another host, an
 //! upstream error body that echoes it, and a base URL that carries one.
 
+#![cfg(feature = "openai")]
+
 mod support;
 
 use serde_json::json;

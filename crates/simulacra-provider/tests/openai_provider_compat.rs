@@ -2,6 +2,8 @@
 //! real HTTP round trip. Unit coverage of the joining rule lives in
 //! `src/openai/endpoint.rs`.
 
+#![cfg(feature = "openai")]
+
 mod support;
 
 use simulacra_provider::{AuthStyle, OpenAiConfig, OpenAiProvider, OutputCapField, Provider};
