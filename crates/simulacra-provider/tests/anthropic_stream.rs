@@ -20,6 +20,9 @@ use tokio::{
     time::timeout,
 };
 
+#[path = "anthropic_stream/integrity.rs"]
+mod integrity;
+
 const REQUESTED_MODEL: &str = "claude-sonnet-5";
 const SERVED_MODEL: &str = "claude-s089-served-fixture";
 const KEY: &str = "s089-fixture-key";
@@ -197,27 +200,86 @@ async fn rejected_stream(
     case: &str,
 ) -> (ProviderError, Vec<ProviderStreamEvent>) {
     let (result, events, recorded) = stream(frames).await;
-    recorded.chat_span(REQUESTED_MODEL);
+    (assert_rejected_stream(result, &recorded, case), events)
+}
+
+fn assert_rejected_stream(
+    result: Result<ProviderResponse, ProviderError>,
+    recorded: &native_telemetry::Capture,
+    case: &str,
+) -> ProviderError {
     let error = result.map(|_| ()).expect_err(case);
-    let display = error.to_string();
-    let debug = format!("{error:?}");
-    assert!(
-        display.len().max(debug.len()) <= 1024,
-        "{case}: error details must be bounded"
-    );
-    for (source, detail) in [
-        ("Display", display.as_str()),
-        ("Debug", &debug),
-        ("logs", recorded.logs()),
-    ] {
+    assert_stream_failure(&error, recorded, case, &[]);
+    error
+}
+
+fn assert_stream_failure(
+    error: &ProviderError,
+    recorded: &native_telemetry::Capture,
+    case: &str,
+    extra_private: &[&str],
+) {
+    let private: Vec<_> = PRIVATE_MARKERS
+        .into_iter()
+        .chain([RESPONSE_ID, SERVED_MODEL, TOOL_ID])
+        .chain(extra_private.iter().copied())
+        .collect();
+    for detail in [error.to_string(), format!("{error:?}")] {
+        assert!(detail.len() <= 1024, "{case}: unbounded error detail");
         assert!(
-            PRIVATE_MARKERS
-                .into_iter()
-                .all(|marker| !detail.contains(marker)),
-            "{case}: {source} disclosed private data"
+            private.iter().all(|marker| !detail.contains(*marker)),
+            "{case}: private error detail"
         );
     }
-    (error, events)
+    recorded.assert_response_metadata_private(&private, case);
+    recorded.chat_span(REQUESTED_MODEL);
+    let logs = recorded.logs();
+    let mut failure_levels = logs
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|level| matches!(*level, "WARN" | "ERROR"));
+    let expected_level = if error.is_retryable() {
+        "WARN"
+    } else {
+        "ERROR"
+    };
+    assert_eq!(failure_levels.next(), Some(expected_level), "{case}");
+    assert!(
+        failure_levels.next().is_none(),
+        "{case}: repeated failure log"
+    );
+    for key in [
+        "gen_ai.usage.input_tokens",
+        "gen_ai.usage.output_tokens",
+        "gen_ai.response.finish_reasons",
+        "simulacra.tool.calls",
+    ] {
+        assert!(!logs.contains(key), "{case}: unexpected {key}");
+    }
+    for metric in [
+        "gen_ai.client.token.usage",
+        "simulacra.context.cache.read_tokens",
+        "simulacra.context.cache.write_tokens",
+        "simulacra.context.cache.hit_ratio",
+    ] {
+        assert_eq!(recorded.measurements(metric).count(), 0, "{case}: {metric}");
+    }
+    let mut durations = recorded.measurements("gen_ai.client.operation.duration");
+    let (duration, attrs) = durations.next().expect("failed attempt duration");
+    assert!(duration.is_finite() && duration >= 0.0, "{case}");
+    assert!(durations.next().is_none(), "{case}: repeated duration");
+    for (key, value) in [
+        ("gen_ai.operation.name", "chat"),
+        ("gen_ai.provider.name", "anthropic"),
+        ("gen_ai.request.model", REQUESTED_MODEL),
+    ] {
+        assert!(
+            attrs
+                .iter()
+                .any(|attr| attr.key.as_str() == key && attr.value.as_str() == value),
+            "{case}: missing duration attribute {key}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -368,8 +430,8 @@ async fn completes_at_message_stop_while_http_body_is_open() {
 async fn rejects_transport_interruption_before_message_stop() {
     let mut frames = text_turn(Some(SERVED_MODEL));
     frames.pop();
-    let (result, events, _) = stream_response(interrupted_sse(frames)).await;
-    let error = result.unwrap_err();
+    let (result, events, recorded) = stream_response(interrupted_sse(frames)).await;
+    let error = assert_rejected_stream(result, &recorded, "interrupted response body");
     assert!(
         matches!(&error, ProviderError::Other(message) if message.starts_with("failed to read response chunk: ")),
         "expected a response body read error, got {error:?}"
@@ -479,22 +541,31 @@ async fn falls_back_to_requested_model_when_message_start_omits_model() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn retains_latest_supplied_cumulative_usage_across_sparse_deltas() {
-    let mut frames = text_turn(Some(SERVED_MODEL));
-    let terminal = frames.pop().unwrap();
+    let mut frames = partial_text(Some(SERVED_MODEL));
+    frames.extend([
+        json!({"type":"content_block_stop","index":0}),
+        message_delta(None, 7),
+    ]);
     frames.extend(
         [
-            json!({"input_tokens":13,"cache_read_input_tokens":19,"cache_creation_input_tokens":3}),
-            json!({"input_tokens":17,"cache_read_input_tokens":23,"output_tokens":9}),
-            json!({"cache_creation_input_tokens":5}),
+            (
+                None,
+                json!({"input_tokens":13,"cache_read_input_tokens":19,"cache_creation_input_tokens":3}),
+            ),
+            (
+                None,
+                json!({"input_tokens":17,"cache_read_input_tokens":23,"output_tokens":9}),
+            ),
+            (Some("end_turn"), json!({"cache_creation_input_tokens":5})),
         ]
-        .map(|usage| {
+        .map(|(reason, usage)| {
             json!({
-                "type":"message_delta", "delta":{"stop_reason":null,"stop_sequence":null},
+                "type":"message_delta", "delta":{"stop_reason":reason,"stop_sequence":null},
                 "usage":usage
             })
         }),
     );
-    frames.push(terminal);
+    frames.push(message_stop());
     let (result, _, _) = stream(frames).await;
     let reply = result.unwrap();
     assert_eq!(reply.finish_reason, FinishReason::EndTurn);

@@ -18,6 +18,7 @@ use super::endpoint;
 use super::mid_system;
 use super::output_cap;
 use super::stream_error::{self, read_error};
+use super::stream_integrity::StreamIntegrity;
 use crate::transport::{TransportStage, transport_error};
 
 // ── OTel meters ──────────────────────────────────────────────────
@@ -67,6 +68,26 @@ impl ProviderMeters {
                     .build(),
             }
         })
+    }
+
+    fn record_stream_duration(&self, started: std::time::Instant, model: &str) {
+        let seconds = started.elapsed().as_secs_f64();
+        tracing::info!(
+            gen_ai.client.operation.duration = seconds,
+            gen_ai.operation.name = "chat",
+            gen_ai.request.model = model,
+            operation = "chat",
+            model,
+            "operation duration"
+        );
+        self.duration_histogram.record(
+            seconds * 1000.0,
+            &[
+                KeyValue::new("gen_ai.operation.name", "chat"),
+                KeyValue::new("gen_ai.request.model", model.to_owned()),
+                KeyValue::new("gen_ai.provider.name", "anthropic"),
+            ],
+        );
     }
 
     fn record_cache_usage(&self, usage: &TokenUsage, model: &str) {
@@ -685,14 +706,21 @@ impl<'a> AnthropicSseAccumulator<'a> {
         if self.tool_block_indices.remove(&index)
             && let Some((id, name, args_str)) = self.pending_tool_blocks.remove(&index)
         {
-            if args_str.trim().is_empty() {
+            // Buffered SSE historically treats whitespace as no fragments.
+            // In a requested stream, any bytes must form a JSON object.
+            if args_str.is_empty() || (self.provider_sink.is_none() && args_str.trim().is_empty()) {
                 self.tool_calls.push(simulacra_types::ToolCallMessage {
                     id,
                     name,
                     arguments: serde_json::Value::Object(serde_json::Map::new()),
                 });
             } else {
-                match serde_json::from_str(&args_str) {
+                match serde_json::from_str::<serde_json::Value>(&args_str) {
+                    Ok(arguments) if self.provider_sink.is_some() && !arguments.is_object() => {
+                        return Err(ProviderError::Other(
+                            "Anthropic stream tool arguments must be a JSON object".into(),
+                        ));
+                    }
                     Ok(arguments) => {
                         self.tool_calls.push(simulacra_types::ToolCallMessage {
                             id,
@@ -707,12 +735,19 @@ impl<'a> AnthropicSseAccumulator<'a> {
                         // only — never the raw (possibly sensitive) argument
                         // text.
                         let raw_len = args_str.len();
-                        tracing::warn!(
-                            tool_name = name.as_str(),
-                            raw_args_len = raw_len,
-                            error = %e,
-                            "tool_use input_json failed to parse; failing the turn"
-                        );
+                        // The streaming path reports this failure at the request
+                        // boundary with only the length and requested model.
+                        let name = if self.provider_sink.is_some() {
+                            crate::transport::scrub_upstream_text(&name, &[&self.api_key])
+                        } else {
+                            tracing::warn!(
+                                tool_name = name.as_str(),
+                                raw_args_len = raw_len,
+                                error = %e,
+                                "tool_use input_json failed to parse; failing the turn"
+                            );
+                            name
+                        };
                         return Err(ProviderError::MalformedToolInput {
                             tool_name: name,
                             raw_len,
@@ -810,6 +845,7 @@ enum MessagePhase {
 
 struct AnthropicStreamEmitter<'a> {
     accumulator: AnthropicSseAccumulator<'a>,
+    integrity: StreamIntegrity,
     phase: MessagePhase,
     served_model: Option<String>,
     active: bool,
@@ -820,6 +856,7 @@ impl<'a> AnthropicStreamEmitter<'a> {
     fn new(model: &str, api_key: &str, provider_sink: &'a dyn ProviderStreamSink) -> Self {
         Self {
             accumulator: AnthropicSseAccumulator::new(model, api_key, Some(provider_sink)),
+            integrity: StreamIntegrity::default(),
             phase: MessagePhase::AwaitingStart,
             served_model: None,
             active: false,
@@ -885,6 +922,7 @@ impl<'a> AnthropicStreamEmitter<'a> {
                 {
                     return Err(invalid());
                 }
+                self.integrity.usage(message.get("usage"), true)?;
                 self.served_model = message["model"]
                     .as_str()
                     .filter(|model| !model.trim().is_empty())
@@ -896,6 +934,9 @@ impl<'a> AnthropicStreamEmitter<'a> {
             {
                 return Err(invalid());
             }
+            Some("content_block_start") => self.integrity.start(&event)?,
+            Some("content_block_delta") => self.integrity.delta(&event)?,
+            Some("content_block_stop") => self.integrity.stop(&event)?,
             Some("message_delta") => {
                 let reason = &event["delta"]["stop_reason"];
                 if !matches!(self.phase, Content | Finalizing)
@@ -903,16 +944,20 @@ impl<'a> AnthropicStreamEmitter<'a> {
                 {
                     return Err(invalid());
                 }
+                self.integrity.usage(event.get("usage"), false)?;
                 self.phase = Finalizing;
             }
             Some("message_stop") => {
                 let reason = self.accumulator.stop_reason.as_deref().unwrap_or_default();
                 if self.phase != Finalizing
                     || reason.trim().is_empty()
-                    || (reason == "tool_use" && !self.accumulator.pending_tool_blocks.is_empty())
+                    || (reason == "tool_use"
+                        && (self.accumulator.tool_calls.is_empty()
+                            || !self.accumulator.pending_tool_blocks.is_empty()))
                 {
                     return Err(invalid());
                 }
+                self.integrity.require_usage()?;
                 self.phase = Stopped;
             }
             // Errors, pings and extension events can arrive outside a message.
@@ -1255,20 +1300,22 @@ impl StreamingProvider for AnthropicProvider {
         let fut = async move {
             let call_start = std::time::Instant::now();
             let mut emitter = AnthropicStreamEmitter::new(&model, &api_key, stream_sink);
-            let http_resp = http
+            let received = http
                 .post_stream(&endpoint.url, &headers, &body, &mut emitter)
-                .await?;
+                .await;
 
-            check_http_status(&http_resp, &api_key)?;
-
-            let is_sse = http_resp
-                .headers
-                .get("content-type")
-                .map(|ct| ct.contains("text/event-stream"))
-                .unwrap_or(false);
-            let provider_resp = if is_sse {
-                emitter.finish()?
+            // Only a 200 SSE response activates the emitter. Decoding can
+            // fail either in a chunk or while finalizing its last line.
+            let provider_resp = if emitter.active {
+                received
+                    .and_then(|_| emitter.finish())
+                    .inspect_err(|error| {
+                        stream_error::log_failure(error, &model);
+                        ProviderMeters::get().record_stream_duration(call_start, &model);
+                    })?
             } else {
+                let http_resp = received?;
+                check_http_status(&http_resp, &api_key)?;
                 let api_resp: api_types::ApiResponse = serde_json::from_slice(&http_resp.body)
                     .map_err(|e| {
                         ProviderError::Other(crate::transport::scrub_upstream_text(
@@ -1313,15 +1360,8 @@ impl StreamingProvider for AnthropicProvider {
                 model = model.as_str(),
                 "token usage"
             );
-            let duration_secs = call_start.elapsed().as_secs_f64();
-            tracing::info!(
-                gen_ai.client.operation.duration = duration_secs,
-                gen_ai.operation.name = "chat",
-                gen_ai.request.model = model.as_str(),
-                operation = "chat",
-                model = model.as_str(),
-                "operation duration"
-            );
+            let meters = ProviderMeters::get();
+            meters.record_stream_duration(call_start, &model);
             for tc in &provider_resp.message.tool_calls {
                 tracing::info!(
                     simulacra.tool.calls = 1u64,
@@ -1331,15 +1371,6 @@ impl StreamingProvider for AnthropicProvider {
                 );
             }
 
-            let meters = ProviderMeters::get();
-            let attrs = &[
-                KeyValue::new("gen_ai.operation.name", "chat"),
-                KeyValue::new("gen_ai.request.model", model.clone()),
-                KeyValue::new("gen_ai.provider.name", "anthropic"),
-            ];
-            meters
-                .duration_histogram
-                .record(call_start.elapsed().as_secs_f64() * 1000.0, attrs);
             meters.token_usage_histogram.record(
                 provider_resp.token_usage.input_tokens,
                 &[
