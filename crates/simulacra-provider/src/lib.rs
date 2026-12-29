@@ -11,6 +11,12 @@ pub use simulacra_types::{
     ResourceBudget, TokenUsage, ToolDefinition,
 };
 
+/// Recover a bounded label from a hook's `request_provider` for host metrics.
+pub fn provider_label(name: &str) -> Option<&'static str> {
+    const LABELS: [&str; 4] = ["anthropic", "openai", "openai_gateway", "gemini"];
+    LABELS.into_iter().find(|&label| label == name)
+}
+
 #[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
 mod files;
 #[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
@@ -36,7 +42,7 @@ mod tool_pairs;
 mod anthropic;
 
 #[cfg(feature = "anthropic")]
-pub use anthropic::{AnthropicProvider, cache_breakpoint_before};
+pub use anthropic::{AnthropicProvider, cache_breakpoint_before, policy::legacy_context_limit};
 
 #[cfg(feature = "openai")]
 mod openai;

@@ -307,11 +307,15 @@ impl crate::TaskFactory for AgentTaskFactory {
                     .unwrap_or(&placement_config.skills),
                 allowed_mcp_servers: allowed_mcp_servers.as_deref(),
             })?;
+            let mut window = simulacra_context::SlidingWindowStrategy::new();
+            if let Some(tokens) = provider.profile().and_then(|profile| profile.image_tokens) {
+                window = window.with_image_tokens(tokens);
+            }
             let mut child_loop = AgentLoop::new(
                 child_config,
                 provider,
                 child_env.registry,
-                Box::new(simulacra_context::SlidingWindowStrategy::new()),
+                Box::new(window),
                 child_env.proc.journal,
                 spawn_config.budget,
                 Some(child_env.sink),

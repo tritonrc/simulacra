@@ -1848,7 +1848,7 @@ impl SimulacraEngine {
                                 move |_spawn: &simulacra_runtime::SpawnConfig,
                                       provider_kind: &simulacra_runtime::ProviderKind,
                                       model: &str| {
-                                    let provider_kind = engine_provider_kind(provider_kind);
+                                    let provider_kind = engine_provider_kind(provider_kind)?;
                                     factory(provider_kind, model).map_err(|error| {
                                         simulacra_runtime::RuntimeError::Session(format!(
                                             "provider factory failed: {error}"
@@ -2097,11 +2097,18 @@ fn runtime_provider_kind(kind: ProviderKind) -> simulacra_runtime::ProviderKind 
     }
 }
 
-fn engine_provider_kind(kind: &simulacra_runtime::ProviderKind) -> ProviderKind {
+fn engine_provider_kind(
+    kind: &simulacra_runtime::ProviderKind,
+) -> Result<ProviderKind, simulacra_runtime::RuntimeError> {
     match kind {
-        simulacra_runtime::ProviderKind::Anthropic => ProviderKind::Anthropic,
-        simulacra_runtime::ProviderKind::OpenAI => ProviderKind::OpenAI,
-        simulacra_runtime::ProviderKind::Ollama => ProviderKind::Ollama,
+        simulacra_runtime::ProviderKind::Anthropic => Ok(ProviderKind::Anthropic),
+        simulacra_runtime::ProviderKind::OpenAI => Ok(ProviderKind::OpenAI),
+        simulacra_runtime::ProviderKind::Ollama => Ok(ProviderKind::Ollama),
+        simulacra_runtime::ProviderKind::Configured => {
+            Err(simulacra_runtime::RuntimeError::Session(
+                "configured providers require a host factory".into(),
+            ))
+        }
     }
 }
 

@@ -6,6 +6,9 @@ pub(super) fn build_provider(
     model: &str,
 ) -> Result<Box<dyn Provider>, RuntimeError> {
     match provider_kind {
+        ProviderKind::Configured => Err(RuntimeError::Session(
+            "configured child provider requires a factory".into(),
+        )),
         ProviderKind::Anthropic => {
             let api_key = std::env::var("ANTHROPIC_API_KEY")
                 .map_err(|_| RuntimeError::Session("ANTHROPIC_API_KEY not set".into()))?;

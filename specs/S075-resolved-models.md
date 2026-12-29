@@ -64,7 +64,9 @@ The public API is additive. Existing constructors and custom providers work.
 
 No new network operations or telemetry instruments. Preserve S007 request
 spans, usage, duration and error signals for the existing clients. There is
-no wrapper around the provider. Hosts should copy the profile's context
-target and image token cost into their loop configuration. S080 integrates
-the runtime and consolidates the fallback compaction policy. Image delivery
-and provider failure interpretation are separate capabilities.
+no wrapper around the provider. Under [S080](S080-embedded-child-profiles.md),
+the loop reads the profile's context target automatically unless the host
+sets an explicit limit. Native child sliding windows use the profile's
+image token estimate when present. Hosts building their own context
+strategy should apply that estimate themselves. Image delivery and
+provider failure interpretation are separate capabilities.

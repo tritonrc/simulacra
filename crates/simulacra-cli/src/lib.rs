@@ -2263,6 +2263,7 @@ fn start_supervisor_actor(
 
 fn build_provider(boot: &CliBootstrap) -> Result<Box<dyn Provider>> {
     match boot.provider_kind {
+        ProviderKind::Configured => bail!("configured providers require a host factory"),
         ProviderKind::Anthropic => {
             let api_key = std::env::var("ANTHROPIC_API_KEY")
                 .context("ANTHROPIC_API_KEY not set. Required for claude-* models.")?;
