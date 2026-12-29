@@ -34,6 +34,8 @@ pub(crate) fn read_error(part: &'static str) -> impl Fn(reqwest::Error) -> Provi
                 "the provider stopped sending the {part}; retry."
             ));
         }
+        // Preserve the body and chunk prefixes that failure.rs uses to
+        // identify non-retryable read errors.
         ProviderError::Other(format!("failed to read {part}: {}", err.without_url()))
     }
 }

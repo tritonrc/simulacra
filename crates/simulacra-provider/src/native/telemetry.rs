@@ -37,6 +37,7 @@ pub(super) fn record(provider: &'static str, model: &str, attempt: Attempt, resu
     if let Err(err) = result {
         let error_type = match err {
             ProviderError::RateLimit { .. } => "rate_limit",
+            ProviderError::UsageLimit => "usage_limit",
             ProviderError::AuthError(_) => "auth",
             ProviderError::BadRequest(_) => "bad_request",
             ProviderError::ServerError(_) => "server_error",

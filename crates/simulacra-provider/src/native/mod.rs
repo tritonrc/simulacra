@@ -31,6 +31,15 @@ pub(crate) trait Wire: Default + Send + Sync + 'static {
     const MAX_OUTPUT_TOKENS: u64;
 
     fn authenticate(req: RequestBuilder, key: &str) -> RequestBuilder;
+    /// Most 429s only throttle the caller. Some protocols include a machine
+    /// code that distinguishes a hard usage limit in the response body.
+    fn throttle(
+        _response: reqwest::Response,
+        retry_after_ms: Option<u64>,
+    ) -> impl Future<Output = ProviderError> + Send {
+        std::future::ready(ProviderError::RateLimit { retry_after_ms })
+    }
+
     fn encode(req: Request<'_>) -> Result<Value, ProviderError>;
     fn decode(value: Value) -> Reply;
 
@@ -165,7 +174,7 @@ impl<W: Wire> Native<W> {
         attempt.started = Some(Instant::now());
         let response = self.client.execute(request).await.map_err(send_error)?;
         if !response.status().is_success() {
-            return Err(http_error(&response));
+            return Err(http_error::<W>(response).await);
         }
         let mut reply = if let Some(sink) = sink {
             sse::read::<W>(response, names.events(sink)).await?
@@ -229,8 +238,8 @@ impl<W: Wire> StreamingProvider for Native<W> {
 }
 
 // Error payloads can quote credentials, entire prompts and tool arguments.
-// Status and retry guidance are sufficient for the host's retry policy.
-fn http_error(response: &reqwest::Response) -> ProviderError {
+// Never surface their prose, even when inspecting a structured error code.
+async fn http_error<W: Wire>(response: reqwest::Response) -> ProviderError {
     let status = response.status().as_u16();
     if status == 429 {
         let retry_after_ms = response
@@ -239,7 +248,7 @@ fn http_error(response: &reqwest::Response) -> ProviderError {
             .and_then(|value| value.to_str().ok())
             .and_then(|seconds| seconds.parse::<u64>().ok())
             .map(|seconds| seconds.saturating_mul(1000));
-        return ProviderError::RateLimit { retry_after_ms };
+        return W::throttle(response, retry_after_ms).await;
     }
     ProviderError::classify(status, format!("provider rejected request (HTTP {status})"))
 }

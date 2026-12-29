@@ -3,6 +3,9 @@
 //! Adapters that implement the `Provider` trait from simulacra-types
 //! for concrete LLM backends.
 
+mod failure;
+pub use failure::{ProviderFailure, provider_failure};
+
 pub use simulacra_types::{
     FinishReason, Message, Provider, ProviderError, ProviderProfile, ProviderResponse,
     ResourceBudget, TokenUsage, ToolDefinition,
