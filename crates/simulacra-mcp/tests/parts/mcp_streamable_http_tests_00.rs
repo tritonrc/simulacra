@@ -72,6 +72,11 @@ fn parse_content_length(request: &str) -> usize {
 }
 
 fn read_http_request(stream: &mut std::net::TcpStream) -> Option<String> {
+    // On macOS accepted sockets inherit the listener's nonblocking mode.
+    // Restore blocking reads so the caller's timeout covers gaps between packets.
+    stream
+        .set_nonblocking(false)
+        .expect("the fixture must use blocking reads");
     let mut request = Vec::new();
     let mut buffer = [0_u8; 4096];
     let mut header_end = None;
