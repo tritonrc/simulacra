@@ -36,6 +36,11 @@ fn is_marker(block: &ProviderContentBlock) -> bool {
         && block.value.get("type").and_then(|t| t.as_str()) == Some(MARKER)
 }
 
+/// Whether a request already carrying these breakpoints has room for one more.
+pub(crate) fn has_room(messages: usize, automatic: bool) -> bool {
+    messages + usize::from(automatic) < MAX_BREAKPOINTS
+}
+
 /// Puts `cache_control` on the last cacheable block of each listed message in
 /// a serialized request. Thinking blocks and empty text cannot carry it.
 pub(crate) fn apply(body: &mut serde_json::Value, messages: &[usize], automatic: bool) {

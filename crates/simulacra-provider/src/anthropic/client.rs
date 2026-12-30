@@ -12,6 +12,7 @@ use simulacra_types::{
 };
 use tracing::Instrument;
 
+use super::cache_breakpoints;
 use super::edited_history;
 use super::endpoint;
 use super::mid_system;
@@ -323,6 +324,17 @@ impl AnthropicProvider {
             request.cache_control = Some(api_types::CacheControl::EPHEMERAL);
         } else {
             request.cache_breakpoints.clear();
+        }
+        // Tools lead the request, so agents that share them but not their
+        // system prompt can still read them from the cache.
+        if self.prompt_caching
+            && cache_breakpoints::has_room(
+                request.cache_breakpoints.len(),
+                request.cache_control.is_some(),
+            )
+            && let Some(tool) = request.tools.last_mut()
+        {
+            tool.cache_control = Some(api_types::CacheControl::EPHEMERAL);
         }
         if self.history_edits {
             request.thinking = Some(edited_history::DROP_INVALIDATED_THINKING);
@@ -4398,6 +4410,57 @@ mod tests {
             context,
             text_message(Role::User, "next question"),
         ]
+    }
+
+    async fn sent_with_tools(caching: bool, messages: &[Message]) -> serde_json::Value {
+        let (capturing, captured) = CapturingHttpClient::new(200, &success_response_json());
+        let mut provider =
+            AnthropicProvider::with_http_client("k", "claude-sonnet-5-5", Box::new(capturing));
+        if caching {
+            provider = provider.with_prompt_caching();
+        }
+        let tools = ["first", "last"].map(|name| ToolDefinition {
+            name: name.into(),
+            description: "d".into(),
+            input_schema: serde_json::json!({ "type": "object" }),
+        });
+        provider
+            .chat(messages, &tools, &mut fresh_budget())
+            .await
+            .unwrap();
+        serde_json::from_slice(&captured.lock().await.pop().unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_tools_are_cached_apart_from_the_system_prompt() {
+        let body = sent_with_tools(true, &hello()).await;
+        assert!(body["tools"][0].get("cache_control").is_none());
+        assert_eq!(
+            body["tools"][1]["cache_control"],
+            serde_json::json!({ "type": "ephemeral" })
+        );
+        let plain = sent_with_tools(false, &hello()).await;
+        assert!(!plain.to_string().contains("cache_control"), "{plain}");
+    }
+
+    #[tokio::test]
+    async fn marked_messages_keep_their_breakpoints_ahead_of_the_tools() {
+        use simulacra_types::Role;
+        for (marks, tools_marked) in [(2, true), (3, false)] {
+            let mut messages = vec![text_message(Role::User, "q")];
+            for _ in 0..marks {
+                messages.push(text_message(Role::Assistant, "a"));
+                let mut next = text_message(Role::User, "next");
+                next.provider_content = vec![super::super::cache_breakpoint_before()];
+                messages.push(next);
+            }
+            let body = sent_with_tools(true, &messages).await;
+            assert_eq!(
+                body["tools"][1].get("cache_control").is_some(),
+                tools_marked
+            );
+            assert_eq!(body.to_string().matches("\"cache_control\"").count(), 4);
+        }
     }
 
     #[tokio::test]

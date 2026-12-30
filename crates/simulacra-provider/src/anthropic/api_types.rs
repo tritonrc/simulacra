@@ -123,6 +123,8 @@ pub(crate) struct ApiTool<'a> {
     pub name: &'a str,
     pub description: &'a str,
     pub input_schema: &'a serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_control: Option<CacheControl>,
 }
 
 // ── Response types ─────────────────────────────────────────────────
@@ -495,6 +497,7 @@ pub(crate) fn build_request_parts<'a>(
             name: &t.name,
             description: &t.description,
             input_schema: &t.input_schema,
+            cache_control: None,
         })
         .collect();
 
