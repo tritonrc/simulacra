@@ -29,6 +29,10 @@ across two calls of one turn, with nothing cached.
   that varies by model (0.1x for most).
   Otherwise the prefix is written again at the cache-write rate (1.25x input);
   below the minimum length nothing is cached and nothing extra is billed.
+- The last tool definition carries `cache_control` too whenever one of
+  Anthropic's four breakpoints is free. Tools lead the request, so agents with
+  the same tools and different system prompts read them from one entry. A
+  host's marked messages take precedence.
 - Both the synchronous and the streaming paths send it.
 - The default five-minute TTL applies.
 - A host that places content changing every wake after a stable transcript
@@ -52,6 +56,8 @@ across two calls of one turn, with nothing cached.
   empty text are skipped; only the last three marks apply.
 - [x] With caching off, a marked message adds no `cache_control`.
 - [x] A marked system message adds no breakpoint.
+- [x] The last tool is marked when a breakpoint is free, is not when marked
+  messages take them all, and never is with caching off.
 
 ## Out of Scope
 
