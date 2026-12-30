@@ -18,11 +18,9 @@ pub use sliding_window::SlidingWindowStrategy;
 /// Shared `cl100k_base` BPE encoder. `cl100k_base_singleton` initializes it once
 /// and hands out a `&'static` reference, so estimation has no per-call setup.
 ///
-/// Why cl100k: Anthropic does not publish Claude's tokenizer, and DevForge's
-/// agent loop targets Claude models. cl100k_base is the standard deterministic
-/// offline approximation — it runs materially denser than the old 4-chars-per-
-/// token stub on prose and sparser on code/JSON, which is the mis-sizing this
-/// replaces. It is a heuristic, not Claude's exact count.
+/// All provider profiles use this deterministic offline approximation for
+/// text, so a host can size history with the same costs as the runtime.
+/// Actual token counts depend on the model and wire format.
 pub(crate) fn bpe() -> &'static CoreBPE {
     tiktoken_rs::cl100k_base_singleton()
 }
@@ -43,20 +41,23 @@ pub(crate) fn message_tokens(message: &Message, image_tokens: u64) -> u64 {
     // sent to the provider too; leaving them uncounted is how an "in budget"
     // window overshoots the real limit. Ids/names are short, but counted.
     for call in &message.tool_calls {
-        tokens += count_tokens(&call.id);
-        tokens += count_tokens(&call.name);
-        tokens += count_tokens(&call.arguments.to_string());
+        tokens = tokens
+            .saturating_add(count_tokens(&call.id))
+            .saturating_add(count_tokens(&call.name))
+            .saturating_add(count_tokens(&call.arguments.to_string()));
     }
     if let Some(id) = &message.tool_call_id {
-        tokens += count_tokens(id);
+        tokens = tokens.saturating_add(count_tokens(id));
     }
     for block in &message.provider_content {
-        tokens += count_tokens(&block.provider);
-        tokens += if block.value.get("type").and_then(|t| t.as_str()) == Some("image") {
+        let cost = if block.value.get("type").and_then(|t| t.as_str()) == Some("image") {
             image_tokens
         } else {
             count_tokens(&block.value.to_string())
         };
+        tokens = tokens
+            .saturating_add(count_tokens(&block.provider))
+            .saturating_add(cost);
     }
     tokens
 }
@@ -77,4 +78,36 @@ pub const IMAGE_BLOCK_TOKENS: u64 = 4_800;
 /// reach the provider verbatim. Only `content` is shrinkable.
 pub(crate) fn immutable_tokens(message: &Message, image_tokens: u64) -> u64 {
     message_tokens(message, image_tokens).saturating_sub(count_tokens(&message.content))
+}
+
+/// Historical compaction target when the context window is unknown.
+pub const DEFAULT_CONTEXT_TOKEN_LIMIT: u64 = 128_000;
+
+/// History cost and compaction target for a bound provider profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContextEstimate {
+    /// Estimated tokens in the supplied messages, saturating at `u64::MAX`.
+    pub tokens: u64,
+    /// Profile target before any loop override or remaining budget is applied.
+    pub token_limit: u64,
+}
+
+/// Estimate history using the sliding window's message costs. If the profile
+/// specifies an image cost, pass it to [`SlidingWindowStrategy::with_image_tokens`]
+/// on the window too. This excludes wire overhead and messages the runtime
+/// may add later.
+pub fn estimate_context(
+    profile: simulacra_types::ProviderProfile,
+    messages: &[Message],
+) -> ContextEstimate {
+    let image_tokens = profile.image_tokens.unwrap_or(IMAGE_BLOCK_TOKENS);
+    ContextEstimate {
+        tokens: messages
+            .iter()
+            .map(|message| message_tokens(message, image_tokens))
+            .fold(0, u64::saturating_add),
+        token_limit: profile
+            .context_token_limit
+            .unwrap_or(DEFAULT_CONTEXT_TOKEN_LIMIT),
+    }
 }

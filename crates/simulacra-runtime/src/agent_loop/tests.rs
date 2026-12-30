@@ -19,6 +19,7 @@ include!("tests/hitl.rs");
 include!("tests/child_input.rs");
 mod otel_span_tests;
 
+mod profile_estimate;
 mod s071;
 mod s072;
 mod s074;
