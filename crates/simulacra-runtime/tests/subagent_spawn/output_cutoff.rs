@@ -270,14 +270,15 @@ async fn s085_single_step_preserves_the_provider_finish_reason() {
 #[tokio::test(flavor = "current_thread")]
 async fn s085_supervisor_reports_cutoff_as_failed_only_for_configured_native_children() {
     let placement = "workspace";
-    for (provider_kind, status, exit_reason) in [
-        (ProviderKind::Configured, "failed", "error"),
-        (ProviderKind::OpenAI, "completed", "completed"),
+    for (provider_kind, status, exit_reason, success) in [
+        (ProviderKind::Configured, "failed", "error", false),
+        (ProviderKind::Anthropic, "completed", "completed", true),
+        (ProviderKind::OpenAI, "completed", "completed", true),
     ] {
         let capability = s060_capability(&[placement]);
         let journal = Arc::new(InMemoryJournalStorage::new());
         let mut factory = s060_real_task_factory(s060_a30_config());
-        factory.provider_kind = provider_kind;
+        factory.provider_kind = provider_kind.clone();
         factory.journal = journal.clone();
         factory.parent_capability = capability.clone();
         factory.child_provider_factory = Some(Arc::new(|_, _, _| {
@@ -294,25 +295,28 @@ async fn s085_supervisor_reports_cutoff_as_failed_only_for_configured_native_chi
         );
         let mut supervisor = AgentSupervisor::with_task_factory_and_shared_budget(
             capability.clone(),
-            budget,
+            Arc::clone(&budget),
             Arc::new(factory),
         );
-        supervisor.set_root_agent_id(spawn.parent_id.clone());
-        supervisor.set_journal_storage(journal);
+        let parent_id = spawn.parent_id.clone();
+        supervisor.set_root_agent_id(parent_id.clone());
+        supervisor.set_journal_storage(journal.clone());
         let actor = tokio::spawn(async move { supervisor.run_actor_loop(receiver).await });
         let join = JoinChildAgentTool {
             sender: spawn.sender.clone(),
             caller_id: spawn.parent_id.clone(),
         };
-        let terminal = tokio::time::timeout(Duration::from_secs(10), async {
+        let (child_id, terminal) = tokio::time::timeout(Duration::from_secs(10), async {
             let ack = spawn
                 .call(s060_slice2_spawn_arguments(placement), &capability)
                 .await
                 .expect("native child should be accepted");
             let child_id = ack["child_id"].as_str().expect("accepted child ID");
-            join.call(serde_json::json!({ "child_id": child_id }), &capability)
+            let terminal = join
+                .call(serde_json::json!({ "child_id": child_id }), &capability)
                 .await
-                .expect("join should return the terminal child summary")
+                .expect("join should return the terminal child summary");
+            (child_id.to_owned(), terminal)
         })
         .await
         .expect("supervisor should settle the native child");
@@ -324,5 +328,120 @@ async fn s085_supervisor_reports_cutoff_as_failed_only_for_configured_native_chi
         assert_eq!(terminal["exit_reason"], exit_reason);
         assert_eq!(terminal["message"], S085_PARTIAL_TEXT);
         assert_eq!(terminal["token_usage"]["output_tokens"], 7);
+
+        let budget = budget.lock().unwrap();
+        assert_eq!(budget.used_tokens, 26, "{provider_kind:?}");
+        assert_eq!(budget.used_turns, 1, "{provider_kind:?}");
+
+        let entries = journal.read_all(&parent_id).unwrap();
+        let completions: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| match &entry.entry {
+                JournalEntryKind::SubAgentCompleted { child_id, success } => {
+                    Some((child_id.0.as_str(), *success))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            completions,
+            [(child_id.as_str(), success)],
+            "{provider_kind:?}"
+        );
     }
+}
+
+struct RejectedReplyProvider(Arc<AtomicUsize>);
+
+impl Provider for RejectedReplyProvider {
+    fn chat<'a>(
+        &'a self,
+        _messages: &'a [Message],
+        _tools: &'a [ToolDefinition],
+        _budget: &'a mut ResourceBudget,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<ProviderResponse, ProviderError>> + Send + 'a>,
+    > {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            Err(ProviderError::UnofferedTool {
+                usage: TokenUsage {
+                    input_tokens: 19,
+                    output_tokens: 7,
+                    cache_read_input_tokens: 11,
+                    cache_write_input_tokens: 3,
+                },
+            })
+        })
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn s095_configured_native_child_settles_rejected_reply_usage_before_join() {
+    let placement = "workspace";
+    let capability = s060_capability(&[placement]);
+    let mut factory = s060_real_task_factory(s060_a30_config());
+    factory.provider_kind = ProviderKind::Configured;
+    factory.parent_capability = capability.clone();
+    let provider_calls = Arc::new(AtomicUsize::new(0));
+    let child_provider_calls = Arc::clone(&provider_calls);
+    factory.child_provider_factory = Some(Arc::new(move |_, _, _| {
+        Ok(Box::new(RejectedReplyProvider(Arc::clone(
+            &child_provider_calls,
+        ))))
+    }));
+
+    let mut parent_budget = ResourceBudget::new(1_024, 16, Decimal::new(10, 0), 1);
+    parent_budget.used_tokens = 4;
+    let (spawn, receiver, budget) =
+        s060_spawn_tool_with_budget_handle(&[placement], parent_budget, None);
+    let journal = Arc::clone(&factory.journal);
+    let mut supervisor = AgentSupervisor::with_task_factory_and_shared_budget(
+        capability.clone(),
+        Arc::clone(&budget),
+        Arc::new(factory),
+    );
+    supervisor.set_root_agent_id(spawn.parent_id.clone());
+    supervisor.set_journal_storage(journal);
+    let actor = tokio::spawn(async move { supervisor.run_actor_loop(receiver).await });
+    let wait = WaitChildAgentTool {
+        sender: spawn.sender.clone(),
+        caller_id: spawn.parent_id.clone(),
+    };
+    let join = JoinChildAgentTool {
+        sender: spawn.sender.clone(),
+        caller_id: spawn.parent_id.clone(),
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let ack = spawn
+            .call(s060_slice2_spawn_arguments(placement), &capability)
+            .await
+            .expect("native child should be accepted");
+        let child_id = ack["child_id"].as_str().expect("accepted child ID");
+        let terminal = wait
+            .call(
+                serde_json::json!({ "child_id": child_id, "timeout_ms": 5_000 }),
+                &capability,
+            )
+            .await
+            .expect("wait should return the terminal child summary");
+        assert_eq!(terminal["status"], "failed");
+        assert_eq!(terminal["tool_uses"], 0);
+        assert_eq!(provider_calls.load(Ordering::SeqCst), 1);
+        // Four existing tokens plus 19 input and 7 output. Cache counts are subsets.
+        assert_eq!(budget.lock().unwrap().used_tokens, 30);
+
+        let joined = join
+            .call(serde_json::json!({ "child_id": child_id }), &capability)
+            .await
+            .expect("join should return the same terminal child summary");
+        assert_eq!(joined, terminal);
+        let budget = budget.lock().unwrap();
+        assert_eq!(budget.used_tokens, 30);
+        assert_eq!(budget.used_turns, 0);
+    })
+    .await
+    .expect("supervisor should settle the native child");
+    drop((join, wait, spawn));
+    actor.await.expect("supervisor actor should stop");
 }

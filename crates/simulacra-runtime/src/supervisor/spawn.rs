@@ -281,6 +281,8 @@ impl AgentSupervisor {
             config.agent_id.clone(),
             BudgetReservation {
                 parent,
+                child_budget: Arc::clone(&child_budget),
+                opening_tokens: config.budget.used_tokens,
                 tokens: config.budget.max_tokens,
                 turns: config.budget.max_turns,
                 cost: config.budget.max_cost,
@@ -296,9 +298,24 @@ impl AgentSupervisor {
         reservations: &Arc<Mutex<HashMap<AgentId, BudgetReservation>>>,
         child_id: &AgentId,
         result: &SpawnResult,
+        attempt: ChildAttempt,
     ) {
         let reservation = lock_mutex(reservations, "budget_reservations").remove(child_id);
         if let Some(reservation) = reservation {
+            // The native loop already charged its reported tokens here. Keep
+            // any excess from descendants, a policy kill or a failed call.
+            // If a custom factory ignores the account, descendant charges
+            // alone can look like overlap, so we take the larger total (S095).
+            // A value-only retry reports a separate charge.
+            let reported_by_initial = match (attempt, result) {
+                (ChildAttempt::Initial, Ok(output)) => output.token_usage.total(),
+                _ => 0,
+            };
+            let unreported = lock_mutex(&reservation.child_budget, "agent_budget")
+                .used_tokens
+                .saturating_sub(reservation.opening_tokens)
+                .saturating_sub(reported_by_initial);
+
             let mut account = lock_mutex(&reservation.parent, "agent_budget_account");
             account.reserved_tokens = account.reserved_tokens.saturating_sub(reservation.tokens);
             account.reserved_turns = account.reserved_turns.saturating_sub(reservation.turns);
@@ -306,8 +323,9 @@ impl AgentSupervisor {
                 .reserved_cost
                 .checked_sub(reservation.cost)
                 .unwrap_or(rust_decimal::Decimal::ZERO);
+            let mut budget = lock_mutex(&account.budget, "agent_budget");
+            budget.used_tokens = budget.used_tokens.saturating_add(unreported);
             if let Ok(output) = result {
-                let mut budget = lock_mutex(&account.budget, "agent_budget");
                 Self::charge_budget_usage(&mut budget, output);
             }
         }
@@ -540,7 +558,12 @@ impl AgentSupervisor {
                     ))),
                 };
                 let _after_hook_outcome = factory.after_spawn(&config, &result);
-                Self::settle_budget_reservation(&self.budget_reservations, &agent_id, &result);
+                Self::settle_budget_reservation(
+                    &self.budget_reservations,
+                    &agent_id,
+                    &result,
+                    ChildAttempt::Initial,
+                );
                 let finalized =
                     Self::process_child_result_after_settlement(result, &result_context);
                 let terminal = ChildTerminalResult {
@@ -581,7 +604,7 @@ impl AgentSupervisor {
         let budget_reservations = Arc::clone(&self.budget_reservations);
         let handle: JoinHandle<()> = tokio::spawn(
             async move {
-                let result = super::restart::run_task_with_retries(
+                let (result, attempt) = super::restart::run_task_with_retries(
                     Arc::clone(&factory),
                     retry_config.clone(),
                     task_future,
@@ -594,6 +617,7 @@ impl AgentSupervisor {
                     &budget_reservations,
                     &result_context.agent_id,
                     &result,
+                    attempt,
                 );
                 let result = Self::process_child_result_after_settlement(result, &result_context);
                 let terminal = ChildTerminalResult {

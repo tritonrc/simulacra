@@ -96,9 +96,16 @@ impl AgentBudgetAccount {
 
 struct BudgetReservation {
     parent: Arc<Mutex<AgentBudgetAccount>>,
+    child_budget: Arc<Mutex<ResourceBudget>>,
+    opening_tokens: u64,
     tokens: u64,
     turns: u32,
     cost: rust_decimal::Decimal,
+}
+
+enum ChildAttempt {
+    Initial,
+    Retry,
 }
 
 struct ChildWaiter {

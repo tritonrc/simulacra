@@ -220,7 +220,7 @@ InteractiveSession (S015)
 27. The `budget` object in `spawn_agent` is a reservation request against the parent's remaining budget at the time of the tool call.
 28. Before spawning, the supervisor MUST verify that the requested child budget does not exceed the parent's remaining `max_tokens`, `max_turns`, `max_cost`, or `max_sub_agents` headroom. Zero retains the meaning defined in S006: unlimited for that child dimension, but only if the parent dimension is also unlimited. **Implementation note:** the existing `spawn_agent()` in `AgentSupervisor` has a bug where `max_sub_agents == 0` and `max_tokens == 0` are treated as "already exhausted" instead of "unlimited". This MUST be fixed as part of S018: budget validation MUST skip the comparison when `parent.max_<resource> == 0`.
 29. The supervisor MUST increment the parent's `used_sub_agents` count when the spawn is accepted.
-30. When the child completes or fails after consuming resources, the child's actual `used_tokens`, `used_turns`, and `used_cost` MUST be rolled up into the parent's used budget so the parent's remaining budget reflects delegated work. **Implementation note:** the existing rollup reads from the stale `SpawnConfig.budget` clone, not the child's actual consumption. This MUST be fixed: rollup MUST use the child `AgentLoopOutput.token_usage` for token counts. `AgentLoopOutput` MUST be extended to carry `used_turns` and `used_cost` so full rollup is possible.
+30. When the child completes or fails after consuming resources, the child's actual `used_tokens`, `used_turns`, and `used_cost` MUST be rolled up into the parent's used budget so the parent's remaining budget reflects delegated work. **Amended by [S095](S095-child-token-settlement.md).** At settlement, count verified token usage in the shared child budget since admission and the child's reported `AgentLoopOutput.token_usage`, counting overlapping usage only once. Include the initial shared usage even on failure or a governance kill. A successful value-only retry reports separate usage. Turn and cost accounting still use `AgentLoopOutput.used_turns` and `AgentLoopOutput.used_cost`.
 31. If the requested child budget cannot be reserved, the spawn MUST fail before the child task starts and the parent receives a budget-exhausted error tool result.
 32. A child may itself spawn sub-agents only from its own remaining budget, not from the parent's original maximum budget.
 33. `max_vfs_bytes` is not included in the `spawn_agent` tool schema. Child agents inherit `max_vfs_bytes: 0` (unlimited) by default. A future spec may add VFS budget controls.
@@ -311,11 +311,11 @@ Generic sub-agent spawning is specified in S023. The `spawn_agent` tool accepts 
 
 - [x] A child budget request exceeding the parent's remaining budget is rejected before child execution begins. *(AgentSupervisor::spawn_agent checks remaining token headroom when max_tokens > 0 and rejects if child max_tokens exceeds it)*
 - [x] Accepting a child spawn increments the parent's `used_sub_agents`. *(spawn_agent does parent_budget.used_sub_agents += 1 after validation)*
-- [x] Child token, turn, and cost usage are deducted from the parent's remaining budget when the child finishes. *(process_child_result rolls up used_tokens, used_turns, used_cost from AgentLoopOutput)*
+- [x] Child token, turn, and cost usage are deducted from the parent's remaining budget when the child finishes. *(S095 amends token settlement in §30.)*
 - [x] A child may spawn descendants only from its own remaining budget.
 - [x] Parent `max_sub_agents = 0` means unlimited sub-agents (not "already exhausted"). *(spawn_agent only checks used_sub_agents >= max_sub_agents when max_sub_agents > 0)*
 - [x] Parent `max_tokens = 0` means unlimited tokens — child budget requests are not rejected. *(spawn_agent only checks token headroom when budget.max_tokens > 0)*
-- [x] Budget rollup uses actual child consumption from `AgentLoopOutput`, not the stale `SpawnConfig` clone. *(process_child_result reads output.token_usage, output.used_turns, output.used_cost)*
+- [x] Budget rollup uses the shared account and reported usage as defined in §30 and S095. The opening balance and unused reservation are excluded.
 - [x] `max_turns = 0` means unlimited turns for the parent (not already exhausted).
 - [x] `max_cost = 0` means unlimited cost for the parent (not already exhausted).
 - [x] Child `max_turns` exceeding parent remaining turns is rejected before child execution.

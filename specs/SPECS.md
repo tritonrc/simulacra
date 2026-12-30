@@ -65,4 +65,5 @@
 | [S092](S092-rejected-response-usage.md) | Carry verified usage out of a rejected model reply | Active | `simulacra-provider`, `simulacra-types` |
 | [S093](S093-account-rejected-replies.md) | Account for rejected replies without dispatching them | Active | `simulacra-runtime`, `simulacra-hooks` |
 | [S094](S094-legacy-compaction.md) | Preserve context targets when migrating raw model settings | Active | `simulacra-provider` |
+| [S095](S095-child-token-settlement.md) | Settle a child's verified token use on failure | Active | `simulacra-runtime` |
 | [S096](S096-gateway-account-limits.md) | Recognize explicit account limits on gateway HTTP 429s | Active | `simulacra-provider` |
