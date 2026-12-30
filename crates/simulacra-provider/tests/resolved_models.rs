@@ -209,12 +209,7 @@ fn factory_exposes_matching_profiles_fresh_clients_and_side_call_limits() {
         assert_fresh_clients(&model);
     }
     #[cfg(any(feature = "openai", feature = "gemini"))]
-    for (provider, route) in [
-        #[cfg(feature = "openai")]
-        ("openai", "openai/gpt-5"),
-        #[cfg(feature = "gemini")]
-        ("gemini", "gemini/gemini-3"),
-    ] {
+    let check_side_call = |provider: &str, route: &str| {
         let model = route.parse::<ModelRef>().unwrap().bind(KEY).unwrap();
         let side = model.side_call().profile().unwrap();
         assert_eq!(side.provider_name, provider);
@@ -222,7 +217,11 @@ fn factory_exposes_matching_profiles_fresh_clients_and_side_call_limits() {
         assert_eq!(model.side_call_limit(0), 1024_u64);
         assert_eq!(model.side_call_limit(2048), 2048_u64);
         assert_fresh_clients(&model);
-    }
+    };
+    #[cfg(feature = "openai")]
+    check_side_call("openai", "openai/gpt-5");
+    #[cfg(feature = "gemini")]
+    check_side_call("gemini", "gemini/gemini-3");
 }
 
 #[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]

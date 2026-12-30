@@ -28,17 +28,16 @@ fn bound_agent_profiles_report_the_selected_provider_label() {
         let profile = binding.agent().profile().expect("bound agent profile");
         assert_eq!(profile.provider_name, expected);
     };
-    for (route, expected) in [
-        #[cfg(feature = "anthropic")]
-        ("anthropic/claude-opus-5", "anthropic"),
-        #[cfg(feature = "openai")]
-        ("openai/gpt-5", "openai"),
-        #[cfg(feature = "gemini")]
-        ("gemini/gemini-3", "gemini"),
-    ] {
+    let check_route = |route: &str, expected| {
         let binding = route.parse::<ModelRef>().unwrap().bind("test-key").unwrap();
         check_label(binding, expected);
-    }
+    };
+    #[cfg(feature = "anthropic")]
+    check_route("anthropic/claude-opus-5", "anthropic");
+    #[cfg(feature = "openai")]
+    check_route("openai/gpt-5", "openai");
+    #[cfg(feature = "gemini")]
+    check_route("gemini/gemini-3", "gemini");
 
     #[cfg(feature = "openai")]
     {
