@@ -4,6 +4,8 @@
 mod history;
 #[path = "support/native_telemetry.rs"]
 mod native_telemetry;
+#[path = "interactions/stateless.rs"]
+mod stateless;
 #[path = "interactions/stream.rs"]
 mod stream;
 mod support;

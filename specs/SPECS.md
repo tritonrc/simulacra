@@ -71,3 +71,4 @@
 | [S098](S098-stop-reason-diagnostics.md) | Bound stop reasons in diagnostics | Active | `simulacra-types`, `simulacra-provider`, `simulacra-runtime` |
 | [S099](S099-context-estimate.md) | Estimate history against a bound profile | Active | `simulacra-context`, `simulacra-runtime` |
 | [S100](S100-responses-cache-writes.md) | Account for writes to the OpenAI prompt cache | Active | `simulacra-provider` |
+| [S101](S101-stateless-interactions.md) | Accept stateless Gemini replies without an interaction ID | Active | `simulacra-provider` |

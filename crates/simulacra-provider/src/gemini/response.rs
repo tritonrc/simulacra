@@ -11,13 +11,25 @@ use crate::native::{history, malformed};
 
 #[derive(Deserialize)]
 pub(super) struct Interaction {
-    pub id: String,
+    #[serde(default, deserialize_with = "interaction_id")]
+    pub id: Option<String>,
     pub model: Option<String>,
     status: String,
     pub steps: Option<Vec<Step>>,
     pub usage: Option<Usage>,
     #[serde(default)]
     errors: Vec<Diagnostic>,
+}
+
+// Serde supplies None for an absent field and validates every present value.
+pub(super) fn interaction_id<'de, D: serde::Deserializer<'de>>(
+    data: D,
+) -> Result<Option<String>, D::Error> {
+    let id = String::deserialize(data)?;
+    if id.trim().is_empty() {
+        return Err(serde::de::Error::custom("blank interaction ID"));
+    }
+    Ok(Some(id))
 }
 
 impl Interaction {
@@ -155,9 +167,6 @@ pub(super) fn finish(interaction: Interaction) -> Result<ProviderResponse, Provi
         .model
         .filter(|m| !m.trim().is_empty())
         .ok_or_else(malformed)?;
-    if interaction.id.trim().is_empty() {
-        return Err(malformed());
-    }
     let usage = interaction
         .usage
         .unwrap_or_default()
@@ -220,7 +229,7 @@ pub(super) fn finish(interaction: Interaction) -> Result<ProviderResponse, Provi
     Ok(ProviderResponse {
         message,
         model,
-        provider_response_id: Some(interaction.id),
+        provider_response_id: interaction.id,
         finish_reason,
         token_usage: usage,
     })
