@@ -4,7 +4,10 @@ use native_telemetry::{Capture, capture};
 const MODELS: [&str; 3] = ["gpt-s076-buffered", "gpt-s076-forced", "gpt-s076-streamed"];
 const DURATION: &str = "gen_ai.client.operation.duration";
 
-async fn call(mode: &str, agent: &dyn Provider) -> Result<ProviderResponse, ProviderError> {
+pub(super) async fn call(
+    mode: &str,
+    agent: &dyn Provider,
+) -> Result<ProviderResponse, ProviderError> {
     match mode {
         "buffered" => chat(agent).await,
         "forced" => {
@@ -22,7 +25,7 @@ async fn call(mode: &str, agent: &dyn Provider) -> Result<ProviderResponse, Prov
     }
 }
 
-const MODES: [&str; 3] = ["buffered", "forced", "streamed"];
+pub(super) const MODES: [&str; 3] = ["buffered", "forced", "streamed"];
 
 #[tokio::test(flavor = "current_thread")]
 async fn all_call_modes_emit_chat_spans_and_metrics_for_the_requested_model() {

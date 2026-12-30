@@ -162,13 +162,21 @@ fn attach_reasoning(msg: &mut Message, pending: &mut Vec<&Value>) {
 
 fn usage(usage: &Value) -> Result<TokenUsage, ProviderError> {
     let input_tokens = usage["input_tokens"].as_u64().ok_or_else(malformed)?;
-    let cached = &usage["input_tokens_details"]["cached_tokens"];
-    let cache_read_input_tokens = if cached.is_null() {
-        0
-    } else {
-        cached.as_u64().ok_or_else(malformed)?
+    let details = &usage["input_tokens_details"];
+    if !details.is_null() && !details.is_object() {
+        return Err(malformed());
+    }
+    let cache_count = |field: &str| match &details[field] {
+        Value::Null => Ok(0),
+        count => count.as_u64().ok_or_else(malformed),
     };
-    if cache_read_input_tokens > input_tokens {
+    let cache_read_input_tokens = cache_count("cached_tokens")?;
+    let cache_write_input_tokens = cache_count("cache_write_tokens")?;
+    if cache_read_input_tokens
+        .checked_add(cache_write_input_tokens)
+        .ok_or_else(malformed)?
+        > input_tokens
+    {
         return Err(malformed());
     }
     Ok(TokenUsage {
@@ -176,6 +184,6 @@ fn usage(usage: &Value) -> Result<TokenUsage, ProviderError> {
         // Reasoning tokens are already included in output_tokens.
         output_tokens: usage["output_tokens"].as_u64().ok_or_else(malformed)?,
         cache_read_input_tokens,
-        cache_write_input_tokens: 0,
+        cache_write_input_tokens,
     })
 }
