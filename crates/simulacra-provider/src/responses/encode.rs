@@ -8,17 +8,19 @@ use crate::native::{
 };
 
 pub(super) fn request(req: Request<'_>) -> Result<Value, ProviderError> {
-    let mut input = Vec::new();
+    let mut input: Vec<Value> = Vec::new();
     let explicit = super::capabilities(req.model).explicit_cache_breakpoints;
-    let mut messages = req.messages.iter().peekable();
-    while let Some(msg) = messages.next() {
+    for msg in req.messages {
+        if explicit
+            && crate::cache_boundary::before(msg)
+            && let Some(previous) = input.last_mut()
+            && matches!(previous["role"].as_str(), Some("system" | "user"))
+        {
+            mark_text(&mut previous["content"]);
+        }
         match msg.role {
             Role::System | Role::User => {
-                let mark = explicit
-                    && messages
-                        .peek()
-                        .is_some_and(|next| crate::cache_boundary::before(next));
-                input.push(json!({"role":msg.role,"content":text_part(&msg.content, mark)}));
+                input.push(json!({"role":msg.role,"content":msg.content}));
             }
             Role::Assistant => assistant(msg, &mut input, explicit),
             Role::Tool => {
@@ -57,10 +59,18 @@ pub(super) fn request(req: Request<'_>) -> Result<Value, ProviderError> {
 }
 
 fn text_part(text: &str, explicit: bool) -> Value {
-    if explicit && !text.is_empty() {
-        json!([{"type":"input_text", "text":text, "prompt_cache_breakpoint":{"mode":"explicit"}}])
-    } else {
-        Value::from(text)
+    let mut content = Value::from(text);
+    if explicit {
+        mark_text(&mut content);
+    }
+    content
+}
+
+fn mark_text(content: &mut Value) {
+    if content.as_str().is_some_and(|text| !text.is_empty()) {
+        let mut part = json!({"type":"input_text", "prompt_cache_breakpoint":{"mode":"explicit"}});
+        part["text"] = content.take();
+        *content = Value::Array(vec![part]);
     }
 }
 

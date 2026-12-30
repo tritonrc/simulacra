@@ -310,3 +310,170 @@ async fn replay_marks_each_assistant_item_and_plain_tool_output_on_every_deliver
         ])
     );
 }
+
+// S104: only items actually sent can separate text from a host boundary.
+fn at_boundary(mut message: Message) -> Message {
+    message.provider_content.push(cache_breakpoint_before());
+    message
+}
+
+#[tokio::test]
+async fn omitted_replies_leave_system_and_user_boundary_requests_identical() {
+    let server = responses(json!([]));
+    let agent = direct(&server, &format!("openai/{ASTRA}"));
+    let empty = send(&*agent, &[user_message("task")]).await;
+    assert_eq!(empty.role, Role::Assistant);
+    assert!(empty.content.is_empty() && empty.tool_calls.is_empty());
+
+    // Editing away decoded text leaves private replay metadata behind.
+    let original = responses(json!([
+        {"type":"reasoning","id":"rs","encrypted_content":"opaque","summary":[]},
+        {"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}
+    ]));
+    let source = direct(&original, &format!("openai/{ASTRA}"));
+    let mut edited = send(&*source, &[user_message("task")]).await;
+    assert_eq!(edited.content, "answer");
+    edited.content.clear();
+    assert!(!edited.provider_content.is_empty());
+
+    for omitted in [vec![], vec![empty.clone()], vec![empty; 3], vec![edited]] {
+        let mut history = vec![Message {
+            role: Role::System,
+            ..user_message("policy")
+        }];
+        for text in ["task", "wake"] {
+            history.extend_from_slice(&omitted);
+            history.push(at_boundary(user_message(text)));
+        }
+        history.push(Message::request_hint("current"));
+        let mut budget = fresh_budget();
+        let reply = agent
+            .chat(&history, &[lookup()], &mut budget)
+            .await
+            .unwrap();
+        assert_eq!(reply.token_usage.total(), 17);
+        assert_eq!(budget.used_tokens, 0);
+    }
+
+    let [baseline, one, several, erased] = [1, 2, 3, 4].map(|index| body(&server, index));
+    assert_eq!(
+        baseline["input"],
+        json!([
+            {"role":"system","content":marked("policy")},
+            {"role":"user","content":marked("task")},
+            {"role":"user","content":"wake"},
+            {"role":"system","content":"current"}
+        ])
+    );
+    assert_eq!(one, baseline);
+    assert_eq!(several, baseline);
+    assert_eq!(erased, baseline);
+}
+
+#[tokio::test]
+async fn omitted_reply_boundaries_apply_once_and_stop_at_encoded_items() {
+    let server = responses(json!([call("a")]));
+    let agent = direct(&server, &format!("openai/{ASTRA}"));
+    let assistant = |text: &str| Message {
+        role: Role::Assistant,
+        ..user_message(text)
+    };
+    let first = [
+        at_boundary(assistant("")),
+        at_boundary(user_message("first")),
+    ];
+    let invocation = send(&*agent, &first).await;
+    assert_eq!(
+        body(&server, 0)["input"],
+        json!([{"role":"user","content":"first"}])
+    );
+
+    // Even an omitted assistant ends the window for pairing a tool result.
+    let late = [
+        user_message("inspect"),
+        invocation.clone(),
+        assistant(""),
+        result("a", "late"),
+        at_boundary(user_message("wake")),
+    ];
+    send(&*agent, &late).await;
+    assert_eq!(
+        body(&server, 1)["input"],
+        json!([
+            {"role":"user","content":"inspect"},
+            call("a"),
+            {"role":"user","content":"wake"}
+        ])
+    );
+
+    let history = [
+        user_message("before empty"),
+        user_message(""),
+        assistant(""),
+        at_boundary(user_message("inspect")),
+        invocation,
+        at_boundary(result("a", "record")),
+        assistant(""),
+        at_boundary(user_message("question")),
+        assistant("answer"),
+        assistant(""),
+        at_boundary(user_message("twice")),
+        at_boundary(assistant("")),
+        at_boundary(user_message("once")),
+        assistant(""),
+        at_boundary(assistant("")),
+        Message::request_hint("current"),
+    ];
+    send(&*agent, &history).await;
+    assert_eq!(
+        body(&server, 2)["input"],
+        json!([
+            {"role":"user","content":"before empty"},
+            {"role":"user","content":""},
+            {"role":"user","content":"inspect"},
+            call("a"),
+            {"type":"function_call_output","call_id":"a","output":marked("record")},
+            {"role":"user","content":"question"},
+            {"role":"assistant","content":marked("answer")},
+            {"role":"user","content":marked("twice")},
+            {"role":"user","content":marked("once")},
+            {"role":"system","content":"current"}
+        ])
+    );
+}
+
+#[tokio::test]
+async fn omitted_replies_respect_the_model_gate_and_legacy_marker_origin() {
+    let server = responses(json!([]));
+    for (index, (model, block, expected)) in [
+        (
+            "gpt-6.3-astra-preview",
+            Some(cache_breakpoint_before()),
+            json!("stable"),
+        ),
+        (ASTRA, None, json!("stable")),
+        (ASTRA, Some(marker("gemini")), json!("stable")),
+        (ASTRA, Some(marker("anthropic")), marked("stable")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let agent = direct(&server, &format!("openai/{model}"));
+        let mut wake = user_message("wake");
+        wake.provider_content.extend(block);
+        let empty = Message {
+            role: Role::Assistant,
+            ..user_message("")
+        };
+        send(&*agent, &[user_message("stable"), empty, wake]).await;
+        let sent = body(&server, index);
+        assert_eq!(sent["model"], model);
+        assert_eq!(
+            sent["input"],
+            json!([
+                {"role":"user","content":expected},
+                {"role":"user","content":"wake"}
+            ])
+        );
+    }
+}
