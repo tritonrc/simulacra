@@ -18,6 +18,23 @@ mod encode;
 const PROVIDER: &str = "openai";
 
 #[derive(Default)]
+pub(crate) struct ModelCapabilities {
+    pub context_token_limit: Option<u64>,
+    pub explicit_cache_breakpoints: bool,
+}
+
+pub(crate) fn capabilities(model: &str) -> ModelCapabilities {
+    match model {
+        "gpt-6.3-astra" | "gpt-6.2-sol" | "gpt-6.1-terra" | "gpt-6-sol" | "gpt-6-luna"
+        | "gpt-5.6-sol" => ModelCapabilities {
+            context_token_limit: Some(400_000),
+            explicit_cache_breakpoints: true,
+        },
+        _ => ModelCapabilities::default(),
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct Responses {
     calls: HashMap<u64, PendingCall>,
 }

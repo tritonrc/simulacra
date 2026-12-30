@@ -265,6 +265,11 @@ impl ResolvedModel {
     }
 
     /// Override the service origin for a trusted compatible deployment.
+    ///
+    /// Requests still use the bound model's profile and capabilities. The deployment
+    /// must support its context window and request format. When the OpenAI Responses
+    /// model enables explicit caching, this includes `prompt_cache_breakpoint` on
+    /// replayed text, including tool results.
     pub fn with_base_url(mut self, value: &str) -> Result<Self, ModelError> {
         validate_endpoint(value)?;
         match &mut self.reference.backend {
@@ -319,11 +324,9 @@ impl ResolvedModel {
     fn native_profile(&self) -> ProviderProfile {
         let context_token_limit = match (&self.reference.backend, self.model()) {
             #[cfg(feature = "openai")]
-            (
-                Backend::Responses { .. },
-                "gpt-6.3-astra" | "gpt-6.2-sol" | "gpt-6.1-terra" | "gpt-6-sol" | "gpt-6-luna"
-                | "gpt-5.6-sol",
-            ) => Some(400_000),
+            (Backend::Responses { .. }, model) => {
+                crate::responses::capabilities(model).context_token_limit
+            }
             #[cfg(feature = "gemini")]
             (
                 Backend::Interactions { .. },

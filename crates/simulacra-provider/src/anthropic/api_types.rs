@@ -377,10 +377,7 @@ pub(crate) fn build_request_parts<'a>(
             api_messages.pop();
         }
         // System content leads every request, so it can never end a prefix.
-        if msg.role != Role::System
-            && super::cache_breakpoints::is_marked(msg)
-            && !api_messages.is_empty()
-        {
+        if crate::cache_boundary::before(msg) && !api_messages.is_empty() {
             // A cleared message is in no cached prefix.
             cache_breakpoints.extend(api_messages.iter().rposition(|m| !is_system(m)));
         }
@@ -443,7 +440,10 @@ pub(crate) fn build_request_parts<'a>(
                     // `{"role":"assistant","content":""}`.
                     continue;
                 }
-                let content = if super::cache_breakpoints::only_markers(&msg.provider_content)
+                let content = if msg
+                    .provider_content
+                    .iter()
+                    .all(crate::cache_boundary::is_marker)
                     && blocks.len() == 1
                     && msg.tool_calls.is_empty()
                 {

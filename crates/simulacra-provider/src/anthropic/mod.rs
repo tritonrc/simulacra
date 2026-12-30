@@ -13,7 +13,8 @@ mod stream_integrity;
 
 pub(crate) const ANTHROPIC_VERSION: &str = "2023-06-01";
 
-pub use cache_breakpoints::cache_breakpoint_before;
+#[cfg(test)]
+use crate::cache_breakpoint_before;
 pub use client::AnthropicProvider;
 
 #[cfg(test)]
