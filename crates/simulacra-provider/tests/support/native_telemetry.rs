@@ -9,7 +9,7 @@ use std::{
 };
 
 use opentelemetry::{InstrumentationScope, KeyValue, metrics::*};
-use tracing_subscriber::fmt::format::FmtSpan;
+use tracing_subscriber::{fmt::format::FmtSpan, util::SubscriberInitExt};
 
 #[derive(Default)]
 pub struct Capture {
@@ -24,15 +24,24 @@ thread_local! {
 pub fn install() {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
-        opentelemetry::global::set_meter_provider(TestMeter);
-        tracing_subscriber::fmt()
-            .with_ansi(false)
-            .without_time()
-            .with_span_events(FmtSpan::CLOSE)
-            .with_writer(|| Writer)
-            .with_env_filter("info,simulacra_provider=trace")
-            .init();
+        install_meter();
+        subscriber().init();
     });
+}
+
+pub fn install_meter() {
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| opentelemetry::global::set_meter_provider(TestMeter));
+}
+
+pub fn subscriber() -> impl tracing::Subscriber + Send + Sync {
+    tracing_subscriber::fmt()
+        .with_ansi(false)
+        .without_time()
+        .with_span_events(FmtSpan::CLOSE)
+        .with_writer(|| Writer)
+        .with_env_filter("info,simulacra_provider=trace")
+        .finish()
 }
 
 pub async fn capture<F: Future>(call: F) -> (F::Output, Capture) {

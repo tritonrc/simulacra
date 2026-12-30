@@ -206,9 +206,9 @@ use simulacra_types::{
 use crate::finish_reason::sanitize_other_reason;
 use crate::tool_pairs::normalize_tool_pairs;
 
-/// Map an Anthropic `stop_reason` to our `FinishReason`. A value we don't
-/// recognize yet — or no `stop_reason` at all — carries its raw string in
-/// `Other` rather than silently becoming `EndTurn`.
+/// Map an Anthropic `stop_reason` to our `FinishReason`. An unrecognized
+/// value becomes `Other` with the bounded code. An absent value becomes
+/// `Other("missing")`.
 pub(crate) fn map_stop_reason(stop_reason: Option<&str>) -> FinishReason {
     match stop_reason {
         Some("tool_use") => FinishReason::ToolUse,
@@ -235,7 +235,7 @@ pub(crate) fn drop_tool_calls_unless_tool_use(
     }
     let tool_names: Vec<&str> = tool_calls.iter().map(|tc| tc.name.as_str()).collect();
     tracing::warn!(
-        finish_reason = ?finish_reason,
+        finish_reason = finish_reason.telemetry_label(),
         tool_names = ?tool_names,
         "dropping tool call(s) collected under a non-tool_use finish reason"
     );

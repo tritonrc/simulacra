@@ -50,7 +50,7 @@ fn enforce_tool_calls_require_tool_use_finish(response: &mut simulacra_types::Pr
         .map(|tc| tc.name.as_str())
         .collect();
     tracing::warn!(
-        finish_reason = ?response.finish_reason,
+        finish_reason = response.finish_reason.telemetry_label(),
         tool_names = ?tool_names,
         "dropping tool call(s) collected under a non-tool_use finish reason"
     );
