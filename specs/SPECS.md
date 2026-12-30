@@ -72,3 +72,4 @@
 | [S099](S099-context-estimate.md) | Estimate history against a bound profile | Active | `simulacra-context`, `simulacra-runtime` |
 | [S100](S100-responses-cache-writes.md) | Account for writes to the OpenAI prompt cache | Active | `simulacra-provider` |
 | [S101](S101-stateless-interactions.md) | Accept stateless Gemini replies without an interaction ID | Active | `simulacra-provider` |
+| [S102](S102-native-history-window.md) | Preserve long shared prefixes on verified native models | Active | `simulacra-provider` |
