@@ -324,6 +324,7 @@ impl crate::TaskFactory for AgentTaskFactory {
             child_loop.set_proc_budget_mirror(child_env.proc.budget, child_env.proc.turn);
             child_loop.set_cancellation_token(cancellation);
             child_loop.set_input_queue(input_queue);
+            child_loop.set_fail_on_output_cutoff(provider_kind == ProviderKind::Configured);
             child_loop.run(&task).await
         })
     }

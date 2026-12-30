@@ -1,4 +1,5 @@
 use super::*;
+use simulacra_types::FinishReason;
 
 impl AgentLoop {
     /// Run the loop: receive task -> [LLM -> tool calls -> journal -> repeat] -> exit.
@@ -128,13 +129,12 @@ impl AgentLoop {
             match turn.result {
                 TurnResult::Complete { finish_reason, .. } => {
                     self.emit_replay_ratio(total_replay_entries);
-                    // A refusal ended the turn loop cleanly, same as any other
-                    // no-tool-calls stop, but the embedding app needs to tell
-                    // it apart from an ordinary finish.
-                    let exit_reason = if finish_reason == simulacra_types::FinishReason::Refusal {
-                        ExitReason::Refusal
-                    } else {
-                        ExitReason::Complete
+                    let exit_reason = match finish_reason {
+                        FinishReason::Refusal => ExitReason::Refusal,
+                        FinishReason::MaxTokens if self.fail_on_output_cutoff => ExitReason::Error(
+                            "Model reached its output limit. Request a shorter response.".into(),
+                        ),
+                        _ => ExitReason::Complete,
                     };
                     // S009: Log agent completion at INFO with exit reason and token total
                     tracing::info!(
