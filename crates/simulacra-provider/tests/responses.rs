@@ -1,5 +1,7 @@
 #![cfg(feature = "openai")]
 
+#[path = "responses/cache.rs"]
+mod cache;
 #[path = "responses/errors.rs"]
 mod errors;
 #[path = "responses/history.rs"]
