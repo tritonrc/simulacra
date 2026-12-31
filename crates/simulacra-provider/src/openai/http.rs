@@ -87,26 +87,7 @@ impl HttpClient for ReqwestClient {
                 .await
                 .map_err(|e| transport_error(TransportStage::SendRequest, &e))?;
 
-            let status = resp.status().as_u16();
-            let resp_headers: HashMap<String, String> = resp
-                .headers()
-                .iter()
-                .filter_map(|(k, v)| {
-                    v.to_str()
-                        .ok()
-                        .map(|val| (k.as_str().to_lowercase(), val.to_owned()))
-                })
-                .collect();
-            let resp_body = resp
-                .bytes()
-                .await
-                .map_err(crate::transport::read_error("response body"))?;
-
-            Ok(HttpResponse {
-                status,
-                headers: resp_headers,
-                body: resp_body.to_vec(),
-            })
+            read_response(resp, None).await
         })
     }
 
@@ -125,39 +106,54 @@ impl HttpClient for ReqwestClient {
             for (key, value) in &headers {
                 builder = builder.header(key.as_str(), value.as_str());
             }
-            let mut resp = builder
+            let resp = builder
                 .body(body)
                 .send()
                 .await
                 .map_err(|e| transport_error(TransportStage::SendRequest, &e))?;
 
-            let status = resp.status().as_u16();
-            let resp_headers: HashMap<String, String> = resp
-                .headers()
-                .iter()
-                .filter_map(|(k, v)| {
-                    v.to_str()
-                        .ok()
-                        .map(|val| (k.as_str().to_lowercase(), val.to_owned()))
-                })
-                .collect();
-            sink.begin(status, &resp_headers)?;
-
-            let mut resp_body = Vec::new();
-            while let Some(chunk) = resp
-                .chunk()
-                .await
-                .map_err(crate::transport::read_error("response chunk"))?
-            {
-                resp_body.extend_from_slice(&chunk);
-                sink.chunk(&chunk)?;
-            }
-
-            Ok(HttpResponse {
-                status,
-                headers: resp_headers,
-                body: resp_body,
-            })
+            read_response(resp, Some(sink)).await
         })
     }
+}
+
+async fn read_response(
+    mut resp: reqwest::Response,
+    stream: Option<&mut dyn HttpStreamSink>,
+) -> Result<HttpResponse, ProviderError> {
+    let status = resp.status().as_u16();
+    let headers: HashMap<String, String> = resp
+        .headers()
+        .iter()
+        .filter_map(|(k, v)| {
+            v.to_str()
+                .ok()
+                .map(|val| (k.as_str().to_lowercase(), val.to_owned()))
+        })
+        .collect();
+    let body = if status == 429 {
+        crate::openai_quota::read_body(resp).await
+    } else if let Some(sink) = stream {
+        sink.begin(status, &headers)?;
+        let mut body = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(crate::transport::read_error("response chunk"))?
+        {
+            body.extend_from_slice(&chunk);
+            sink.chunk(&chunk)?;
+        }
+        body
+    } else {
+        resp.bytes()
+            .await
+            .map_err(crate::transport::read_error("response body"))?
+            .to_vec()
+    };
+    Ok(HttpResponse {
+        status,
+        headers,
+        body,
+    })
 }

@@ -127,6 +127,14 @@ impl OpenAiProvider {
         headers: &HashMap<String, String>,
         body: &[u8],
     ) -> ProviderError {
+        if status == 429 {
+            let retry_after_ms = headers
+                .get("retry-after")
+                .and_then(|v| v.parse::<u64>().ok())
+                .map(|secs| secs.saturating_mul(1000));
+            return crate::openai_quota::classify(body, retry_after_ms);
+        }
+
         let message = serde_json::from_slice::<serde_json::Value>(body)
             .ok()
             .and_then(|v| {
@@ -137,17 +145,7 @@ impl OpenAiProvider {
             })
             .unwrap_or_else(|| String::from_utf8_lossy(body).to_string());
         let message = config.scrub_upstream_text(&message);
-
-        match status {
-            429 => {
-                let retry_after_ms = headers
-                    .get("retry-after")
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .map(|secs| secs.saturating_mul(1000));
-                ProviderError::RateLimit { retry_after_ms }
-            }
-            _ => ProviderError::classify(status, message),
-        }
+        ProviderError::classify(status, message)
     }
 
     /// Parse a non-streaming JSON response into a `ProviderResponse`.

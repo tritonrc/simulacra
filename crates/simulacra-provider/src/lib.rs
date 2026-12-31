@@ -46,6 +46,8 @@ pub use anthropic::{AnthropicProvider, cache_breakpoint_before, policy::legacy_c
 
 #[cfg(feature = "openai")]
 mod openai;
+#[cfg(feature = "openai")]
+mod openai_quota;
 
 #[cfg(feature = "openai")]
 pub use openai::{AuthStyle, OpenAiConfig, OpenAiProvider, OutputCapField};
