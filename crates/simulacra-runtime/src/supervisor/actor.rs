@@ -1,5 +1,8 @@
 use super::restart::run_task_with_retries;
-use super::spawn::{await_awaiting_approval_terminal, count_tool_uses, status_from_spawn_result};
+use super::spawn::{
+    await_awaiting_approval_terminal, child_error_for_parent, count_tool_uses,
+    status_from_spawn_result,
+};
 use super::*;
 use tracing::Instrument;
 
@@ -171,7 +174,7 @@ impl AgentSupervisor {
                 status: status_from_spawn_result(&result),
                 elapsed_ms: result_context.spawn_start.elapsed().as_millis() as u64,
                 tool_uses: result.as_ref().map(count_tool_uses).unwrap_or(0),
-                result: result.map_err(|err| err.to_string()),
+                result: result.map_err(|err| child_error_for_parent(&err)),
             };
             AgentSupervisor::record_child_terminal_result(&child_results, terminal);
             lock_mutex(&cancellation_tokens, "cancellation_tokens")
