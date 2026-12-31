@@ -28,6 +28,8 @@ enum Backend {
     Anthropic { base_url: Option<String> },
     #[cfg(feature = "openai")]
     Responses { base_url: Option<String> },
+    #[cfg(feature = "gemini")]
+    Interactions { base_url: Option<String> },
     #[cfg(feature = "openai")]
     Gateway {
         base_url: String,
@@ -43,6 +45,8 @@ impl Backend {
             "anthropic" => Ok(Self::Anthropic { base_url: None }),
             #[cfg(feature = "openai")]
             "openai" => Ok(Self::Responses { base_url: None }),
+            #[cfg(feature = "gemini")]
+            "gemini" => Ok(Self::Interactions { base_url: None }),
             _ => Err(ModelError::UnsupportedProvider),
         }
     }
@@ -94,6 +98,8 @@ impl ModelRef {
             Backend::Anthropic { .. } => "anthropic",
             #[cfg(feature = "openai")]
             Backend::Responses { .. } => "openai",
+            #[cfg(feature = "gemini")]
+            Backend::Interactions { .. } => "gemini",
             #[cfg(feature = "openai")]
             Backend::Gateway { .. } => "openai_gateway",
         }
@@ -106,6 +112,8 @@ impl ModelRef {
             Backend::Anthropic { .. } => "ANTHROPIC_API_KEY",
             #[cfg(feature = "openai")]
             Backend::Responses { .. } => "OPENAI_API_KEY",
+            #[cfg(feature = "gemini")]
+            Backend::Interactions { .. } => "GEMINI_API_KEY",
             #[cfg(feature = "openai")]
             Backend::Gateway { .. } => "LLM_GATEWAY_API_KEY",
         }
@@ -211,6 +219,8 @@ impl ResolvedModel {
             Backend::Anthropic { base_url } => *base_url = Some(value.to_owned()),
             #[cfg(feature = "openai")]
             Backend::Responses { base_url } => *base_url = Some(value.to_owned()),
+            #[cfg(feature = "gemini")]
+            Backend::Interactions { base_url } => *base_url = Some(value.to_owned()),
             #[cfg(feature = "openai")]
             Backend::Gateway { base_url, .. } => *base_url = value.to_owned(),
         }
@@ -233,6 +243,13 @@ impl ResolvedModel {
             Backend::Anthropic { .. } => crate::anthropic::policy::agent_profile(self.model()),
             #[cfg(feature = "openai")]
             Backend::Responses { .. } => ProviderProfile {
+                provider_name: self.provider_name(),
+                context_token_limit: None,
+                image_tokens: None,
+                max_output_tokens: None,
+            },
+            #[cfg(feature = "gemini")]
+            Backend::Interactions { .. } => ProviderProfile {
                 provider_name: self.provider_name(),
                 context_token_limit: None,
                 image_tokens: None,
@@ -282,6 +299,15 @@ impl ResolvedModel {
                     self.profile(),
                 ))
             }
+            #[cfg(feature = "gemini")]
+            Backend::Interactions { ref base_url } => {
+                Box::new(crate::native::Native::<crate::gemini::Gemini>::new(
+                    &self.key,
+                    self.model(),
+                    base_url.as_deref(),
+                    self.profile(),
+                ))
+            }
             #[cfg(feature = "openai")]
             Backend::Gateway { ref base_url, .. } => {
                 let config = crate::OpenAiConfig::new(base_url, &self.key, self.model());
@@ -297,6 +323,8 @@ impl ResolvedModel {
             Backend::Anthropic { .. } => 1,
             #[cfg(feature = "openai")]
             Backend::Gateway { .. } | Backend::Responses { .. } => 1_024,
+            #[cfg(feature = "gemini")]
+            Backend::Interactions { .. } => 1_024,
         };
         u64::from(requested.max(minimum))
     }

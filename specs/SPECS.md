@@ -47,3 +47,4 @@
 | [S074](S074-hints-keep-the-prompt-cache.md) | Request hints keep the prompt cache | Active | `simulacra-types`, `simulacra-runtime`, `simulacra-provider` |
 | [S075](S075-resolved-models.md) | A resolved model for an embedded agent | Active | `simulacra-types`, `simulacra-provider` |
 | [S076](S076-openai-responses.md) | OpenAI Responses for embedded agents | Active | `simulacra-provider` |
+| [S077](S077-gemini-interactions.md) | Gemini Interactions for embedded agents | Active | `simulacra-provider` |

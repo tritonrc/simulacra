@@ -8,20 +8,20 @@ pub use simulacra_types::{
     ResourceBudget, TokenUsage, ToolDefinition,
 };
 
-#[cfg(any(feature = "anthropic", feature = "openai"))]
+#[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
 mod resolved;
-#[cfg(any(feature = "anthropic", feature = "openai"))]
+#[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
 pub use resolved::{ModelError, ModelRef, ResolvedModel};
 
-#[cfg(any(feature = "anthropic", feature = "openai"))]
+#[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
 mod transport;
 
 #[cfg(any(feature = "anthropic", feature = "openai"))]
 mod finish_reason;
 
-#[cfg(any(feature = "anthropic", feature = "openai"))]
+#[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
 mod request_hints;
-#[cfg(any(feature = "anthropic", feature = "openai"))]
+#[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
 mod tool_pairs;
 
 #[cfg(feature = "anthropic")]
@@ -36,9 +36,11 @@ mod openai;
 #[cfg(feature = "openai")]
 pub use openai::{AuthStyle, OpenAiConfig, OpenAiProvider, OutputCapField};
 
-#[cfg(feature = "openai")]
+#[cfg(feature = "gemini")]
+mod gemini;
+#[cfg(any(feature = "openai", feature = "gemini"))]
 mod meters;
-#[cfg(feature = "openai")]
+#[cfg(any(feature = "openai", feature = "gemini"))]
 mod native;
 #[cfg(feature = "openai")]
 mod responses;

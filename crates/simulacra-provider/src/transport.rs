@@ -103,10 +103,12 @@ pub(crate) fn transport_error(stage: TransportStage, err: &reqwest::Error) -> Pr
     ProviderError::Transport(detail)
 }
 
+#[cfg(any(feature = "openai", feature = "anthropic"))]
 const MAX_UPSTREAM_TEXT_CHARS: usize = 512;
 
 /// An upstream error body can echo what it was sent, so every secret is
 /// masked and the text is bounded before it travels on or is logged.
+#[cfg(any(feature = "openai", feature = "anthropic"))]
 pub(crate) fn scrub_upstream_text(text: &str, secrets: &[&str]) -> String {
     let mut scrubbed = text.to_owned();
     // Longest first, so a secret containing another is masked whole.
