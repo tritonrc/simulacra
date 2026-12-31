@@ -37,6 +37,16 @@ async fn each_unsendable_tool_image_becomes_safe_text_and_one_warning() {
             json!({"type":"base64","data":"U1BSSVZBVEU="}),
             1,
         ),
+        (
+            "image block with text/html MIME type",
+            json!({"type":"base64","media_type":"text/html","data":"PHA+cHJpdmF0ZTwvcD4="}),
+            1,
+        ),
+        (
+            "unsupported SVG image",
+            json!({"type":"base64","media_type":"image/svg+xml","data":"PHN2Zy8+"}),
+            1,
+        ),
         ("repeated URL", url, 2),
     ] {
         let fake = text_upstream();

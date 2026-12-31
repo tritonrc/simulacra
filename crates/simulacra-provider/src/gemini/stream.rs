@@ -45,7 +45,7 @@ impl Stream {
     ) -> Result<Option<ProviderResponse>, ProviderError> {
         let index = || event["index"].as_u64().ok_or_else(malformed);
         let kind = event.get("event_type").unwrap_or(&event["type"]).as_str();
-        if event["type"] == "error" || kind == Some("error") {
+        if event["type"] == "error" || kind == Some("error") || !event["error"].is_null() {
             return Err(response::diagnostic(event["error"]["code"].as_str()));
         }
         let usage = match kind {
@@ -54,7 +54,7 @@ impl Stream {
             Some("step.delta") => event["metadata"].get("total_usage"),
             _ => None,
         };
-        if let Some(usage) = usage {
+        if let Some(usage) = usage.filter(|value| !value.is_null()) {
             self.usage = Some(parse(usage.clone())?);
         }
         match kind {
@@ -101,7 +101,6 @@ impl Stream {
                         kind,
                         "interaction.error" | "interaction.failed" | "interaction.cancelled"
                     )
-                    && event.get("error").is_none()
                     && event.get("step").is_none()
                     && event.get("delta").is_none() => {}
             _ => return Err(malformed()),
@@ -136,15 +135,22 @@ impl Stream {
                     assembled.push(step);
                 }
             }
-            // An explicit list (including []) cannot silently drop a step.
-            if !self.steps.is_empty() {
-                return Err(malformed());
+            // A cutoff can omit trailing calls interrupted before step.stop.
+            // Never fill in their arguments or discard any other step.
+            for (expected, (index, pending)) in (assembled.len() as u64..).zip(self.steps) {
+                if !cutoff
+                    || index != expected
+                    || pending.stopped
+                    || !matches!(pending.step, Step::FunctionCall { .. })
+                {
+                    return Err(malformed());
+                }
             }
             interaction.steps = Some(assembled);
         } else {
             let mut assembled = Vec::with_capacity(self.steps.len());
             for (index, pending) in self.steps {
-                if !cutoff && (!pending.stopped || index != assembled.len() as u64) {
+                if index != assembled.len() as u64 || (!cutoff && !pending.stopped) {
                     return Err(malformed());
                 }
                 assembled.push(pending.finish(index, None, cutoff, sink)?);

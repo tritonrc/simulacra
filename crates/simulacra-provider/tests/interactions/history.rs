@@ -101,12 +101,21 @@ async fn forced_parallel_turn_replays_native_and_hydrated_history_without_leaks(
             continue;
         }
 
-        let image = json!({"type":"image","mime_type":"image/png","data":"QUJD"});
+        let image_types = [
+            "image/png",
+            "image/jpeg",
+            "image/webp",
+            "image/heic",
+            "image/heif",
+            "image/gif",
+        ];
         let mut screenshot = result("a", "first result");
-        screenshot.provider_content.push(ProviderContentBlock {
-            provider: "anthropic".into(),
-            value: json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"QUJD"}}),
-        });
+        for mime_type in image_types {
+            screenshot.provider_content.push(ProviderContentBlock {
+                provider: "anthropic".into(),
+                value: json!({"type":"image","source":{"type":"base64","media_type":mime_type,"data":"QUJD"}}),
+            });
+        }
         let mut history = vec![
             messages[0].clone(),
             messages[1].clone(),
@@ -170,7 +179,13 @@ async fn forced_parallel_turn_replays_native_and_hydrated_history_without_leaks(
             .iter()
             .find(|step| step["type"] == "function_result" && step["call_id"] == "a")
             .unwrap();
-        assert!(first["result"].as_array().unwrap().contains(&image));
+        let parts = first["result"].as_array().unwrap();
+        for mime_type in image_types {
+            assert!(
+                parts.contains(&json!({"type":"image","mime_type":mime_type,"data":"QUJD"})),
+                "{mime_type}"
+            );
+        }
 
         #[cfg(feature = "openai")]
         {
