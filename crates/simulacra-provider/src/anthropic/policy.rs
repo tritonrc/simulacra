@@ -1,7 +1,7 @@
 //! Model-family settings for a host that compacts and resends its history.
 
 use super::AnthropicProvider;
-use crate::ProviderProfile;
+use crate::{ProviderProfile, resolved::AnthropicPolicy};
 
 // Strip vendor prefixes only for policy lookup. Dots can also be part of a version.
 fn unqualified_model(model: &str) -> &str {
@@ -25,13 +25,12 @@ const LONG_CONTEXT: &[&str] = &[
     "claude-sonnet-5",
 ];
 
-fn output_cap(model: &str) -> u32 {
-    if family(model, LONG_CONTEXT) || family(model, &["claude-haiku-5"]) {
-        128_000
-    } else {
-        64_000
-    }
-}
+const HISTORY_EDITS: &[&str] = &[
+    "claude-mythos-5",
+    "claude-fable-5",
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
+];
 
 // Allow room for tokenizer differences, tools, responses and within-turn growth.
 fn context_limit(id: &str, long_context: bool) -> Option<u64> {
@@ -66,27 +65,41 @@ pub(crate) fn profile(model: &str, cap: u32, legacy_context: bool) -> ProviderPr
     }
 }
 
-pub(crate) fn agent_profile(model: &str, legacy_context: bool) -> ProviderProfile {
-    profile(model, output_cap(model), legacy_context)
-}
+impl AnthropicPolicy {
+    pub(crate) fn uses_legacy_context(self) -> bool {
+        self != Self::Standard
+    }
 
-pub(crate) fn agent(client: AnthropicProvider) -> AnthropicProvider {
-    let edits = family(
-        client.model(),
-        &[
-            "claude-mythos-5",
-            "claude-fable-5",
-            "claude-opus-5-6",
-            "claude-opus-5.6",
-            "claude-sonnet-5-6",
-            "claude-sonnet-5.6",
-        ],
-    );
-    let cap = output_cap(client.model());
-    let client = client.with_max_output_tokens(cap).with_prompt_caching();
-    if edits {
-        client.with_history_edits()
-    } else {
-        client
+    fn matches(self, model: &str, ids: &[&str]) -> bool {
+        match self {
+            Self::LegacyAgent => ids.iter().any(|id| model.contains(id)),
+            Self::Standard | Self::LegacyContext => family(model, ids),
+        }
+    }
+
+    fn output_cap(self, model: &str) -> u32 {
+        if self.matches(model, LONG_CONTEXT) || self.matches(model, &["claude-haiku-5"]) {
+            128_000
+        } else {
+            64_000
+        }
+    }
+
+    pub(crate) fn agent_profile(self, model: &str) -> ProviderProfile {
+        profile(model, self.output_cap(model), self.uses_legacy_context())
+    }
+
+    pub(crate) fn agent(self, client: AnthropicProvider) -> AnthropicProvider {
+        let model = client.model();
+        let edits = self.matches(model, HISTORY_EDITS)
+            || (self != Self::LegacyAgent
+                && family(model, &["claude-opus-5.6", "claude-sonnet-5.6"]));
+        let cap = self.output_cap(model);
+        let client = client.with_max_output_tokens(cap).with_prompt_caching();
+        if edits {
+            client.with_history_edits()
+        } else {
+            client
+        }
     }
 }

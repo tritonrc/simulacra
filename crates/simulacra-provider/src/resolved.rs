@@ -133,7 +133,7 @@ impl ModelRef {
         Ok(ResolvedModel {
             key: key.to_owned(),
             reference: self.clone(),
-            legacy_context: false,
+            anthropic_policy: AnthropicPolicy::Standard,
         })
     }
 }
@@ -191,7 +191,14 @@ fn validate_endpoint(value: &str) -> Result<(), ModelError> {
 pub struct ResolvedModel {
     reference: ModelRef,
     key: String,
-    legacy_context: bool,
+    anthropic_policy: AnthropicPolicy,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnthropicPolicy {
+    Standard,
+    LegacyContext,
+    LegacyAgent,
 }
 
 impl fmt::Debug for ResolvedModel {
@@ -217,7 +224,17 @@ impl ResolvedModel {
     /// leaves the target unset for the runtime's 128,000-token fallback.
     pub fn anthropic_with_legacy_context(model: &str, key: &str) -> Result<Self, ModelError> {
         Ok(Self {
-            legacy_context: true,
+            anthropic_policy: AnthropicPolicy::LegacyContext,
+            ..Self::anthropic(model, key)?
+        })
+    }
+
+    /// Preserve the compaction target of [`Self::anthropic_with_legacy_context`]
+    /// and match raw model substrings for agent output limits and history edits.
+    /// Use this when migrating a host that used those rules for its aliases.
+    pub fn anthropic_with_legacy_policy(model: &str, key: &str) -> Result<Self, ModelError> {
+        Ok(Self {
+            anthropic_policy: AnthropicPolicy::LegacyAgent,
             ..Self::anthropic(model, key)?
         })
     }
@@ -279,9 +296,7 @@ impl ResolvedModel {
     pub fn profile(&self) -> ProviderProfile {
         match self.reference.backend {
             #[cfg(feature = "anthropic")]
-            Backend::Anthropic { .. } => {
-                crate::anthropic::policy::agent_profile(self.model(), self.legacy_context)
-            }
+            Backend::Anthropic { .. } => self.anthropic_policy.agent_profile(self.model()),
             #[cfg(feature = "openai")]
             Backend::Responses { .. } => ProviderProfile {
                 provider_name: self.provider_name(),
@@ -342,11 +357,11 @@ impl ResolvedModel {
                 if let Some(url) = base_url {
                     client = client.with_base_url(url);
                 }
-                if self.legacy_context {
+                if self.anthropic_policy.uses_legacy_context() {
                     client = client.with_legacy_context();
                 }
                 if _agent {
-                    client = crate::anthropic::policy::agent(client);
+                    client = self.anthropic_policy.agent(client);
                 }
                 Box::new(client)
             }
