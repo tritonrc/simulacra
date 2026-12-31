@@ -259,8 +259,11 @@ impl ResolvedModel {
         self.reference.provider_name()
     }
 
-    /// Hosts should copy the context target and image token estimate into
-    /// their agent loop configuration. Side calls may use smaller output caps.
+    /// The agent loop uses this profile's context target unless the host
+    /// sets an explicit `context_token_limit`. Native child windows apply
+    /// the image token estimate automatically. Hosts building their own
+    /// context strategy should apply `image_tokens` when present.
+    /// Side calls may use smaller output caps.
     pub fn profile(&self) -> ProviderProfile {
         match self.reference.backend {
             #[cfg(feature = "anthropic")]

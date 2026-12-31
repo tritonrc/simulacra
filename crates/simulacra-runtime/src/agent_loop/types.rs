@@ -8,9 +8,9 @@ pub struct AgentLoopConfig {
     pub model: String,
     pub max_turns: u32,
     pub capability: CapabilityToken,
-    /// Compaction target in tokens. `None` derives it from `model` (the
-    /// model's context window with headroom reserved); set it explicitly to
-    /// override — e.g. when a proxy or beta header changes the real window.
+    /// Override the provider's compaction target in estimated tokens.
+    /// A profile without a target uses 128k. Only unprofiled providers
+    /// derive the target from the model name.
     pub context_token_limit: Option<u64>,
 }
 

@@ -50,6 +50,7 @@
 | [S077](S077-gemini-interactions.md) | Gemini Interactions for embedded agents | Active | `simulacra-provider` |
 | [S078](S078-tool-images.md) | Tool images for a resolved model | Active | `simulacra-provider`, `simulacra-types` |
 | [S079](S079-provider-failures.md) | Actionable failures at the provider boundary | Active | `simulacra-provider`, `simulacra-types` |
+| [S080](S080-embedded-child-profiles.md) | Each embedded loop uses its own model profile | Active | `simulacra-runtime`, `simulacra-provider`, `simulacra-cli`, `simulacra-server` |
 | [S081](S081-native-tool-names.md) | Native wire names preserve registered tool identity | Active | `simulacra-provider` |
 | [S082](S082-edited-history.md) | Omit stale OpenAI metadata after text edits | Active | `simulacra-provider` |
 | [S083](S083-native-request-limits.md) | Bound individual requests within a multi-turn budget | Active | `simulacra-provider` |

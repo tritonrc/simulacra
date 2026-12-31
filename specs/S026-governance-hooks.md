@@ -173,7 +173,7 @@ Each operation type passes a JSON context. Content varies by phase:
 
 **`llm`:**
 - Before: `{"model": "claude-sonnet-4-6", "message_count": 12}`
-- After: `{"agent_id": "researcher-1", "request_complete": true, "request_model": "claude-sonnet-4-6", "model": "claude-sonnet-4-6", "content": "...", "tool_calls": [...], "finish_reason": "end_turn", "usage": {"input_tokens": 100, "output_tokens": 50, "cache_read_input_tokens": 0, "cache_write_input_tokens": 0}}`
+- After: `{"agent_id": "researcher-1", "request_complete": true, "request_provider": "anthropic", "request_model": "claude-sonnet-4-6", "model": "claude-sonnet-4-6", "content": "...", "tool_calls": [...], "finish_reason": "end_turn", "usage": {"input_tokens": 100, "output_tokens": 50, "cache_read_input_tokens": 0, "cache_write_input_tokens": 0}}`
 
 A modified `Continue` context may supply a one-request `request_hint` before
 the call or `deny_tool_calls` by ID and reason after it, as specified in
@@ -188,6 +188,12 @@ provider for this reply. A replaced observation, a dropped message and a
 replayed reply all yield false. This compares the structured messages at
 the provider boundary. A hook cannot infer how the provider handled them
 or what was available on another step.
+
+`request_provider` ([S080](S080-embedded-child-profiles.md)) identifies
+the provider selected for a live call. It comes from the provider's
+profile. The field is absent on replay and for unprofiled providers,
+including the legacy `OpenAiProvider::new` client. Hooks cannot infer
+the provider from a model name shared by multiple providers.
 
 `agent_id` is the id of the loop that made the call, so one hook shared by a parent and its
 children can tell whose reply it saw. `request_model` is the model the loop was configured

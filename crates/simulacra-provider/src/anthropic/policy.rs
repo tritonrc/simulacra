@@ -33,19 +33,30 @@ fn output_cap(model: &str) -> u32 {
     }
 }
 
-pub(crate) fn profile(model: &str, cap: u32) -> ProviderProfile {
-    // The token estimate can undercount long Claude contexts substantially.
-    // Leave space for tool schemas, tokenizer differences and output.
-    let context_token_limit = if model.ends_with("[1m]") || family(model, LONG_CONTEXT) {
+// Allow room for tokenizer differences, tools, responses and within-turn growth.
+fn context_limit(id: &str, long_context: bool) -> Option<u64> {
+    if id.ends_with("[1m]") || long_context {
         Some(400_000)
-    } else if unqualified_model(model).starts_with("claude-") {
+    } else if id.starts_with("claude-") {
         Some(160_000)
     } else {
         None
-    };
+    }
+}
+
+/// Compaction target for an unprofiled provider. Preserve the runtime's
+/// original bare prefix matching, including models with nonstandard suffixes.
+pub fn legacy_context_limit(model: &str) -> Option<u64> {
+    context_limit(
+        model,
+        LONG_CONTEXT.iter().any(|prefix| model.starts_with(prefix)),
+    )
+}
+
+pub(crate) fn profile(model: &str, cap: u32) -> ProviderProfile {
     ProviderProfile {
         provider_name: "anthropic",
-        context_token_limit,
+        context_token_limit: context_limit(unqualified_model(model), family(model, LONG_CONTEXT)),
         image_tokens: None,
         max_output_tokens: Some(cap),
     }

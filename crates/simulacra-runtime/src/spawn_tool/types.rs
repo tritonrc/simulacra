@@ -45,11 +45,10 @@ pub type ChildEnvironmentProvider = Arc<
 
 /// Creates a fresh provider for each spawned child agent.
 ///
-/// The factory receives the child's spawn config (so a host can tell which
-/// child a provider serves) and the resolved provider kind and model.
-/// Production callers leave this unset and use the runtime's normal provider
-/// adapter; headless harnesses can inject scripted providers for offline child
-/// orchestration tests.
+/// The factory receives each child's spawn config, provider kind and placement
+/// model. Hosts using [`ProviderKind::Configured`] must supply this factory and
+/// select a provider for each placement. Built-in kinds can omit the factory
+/// to use the runtime's normal provider adapter.
 pub type ChildProviderFactory = Arc<
     dyn Fn(&SpawnConfig, &ProviderKind, &str) -> Result<Box<dyn Provider>, RuntimeError>
         + Send
@@ -66,6 +65,8 @@ pub enum ProviderKind {
     Anthropic,
     OpenAI,
     Ollama,
+    /// The host selects a native provider through its `ChildProviderFactory`.
+    Configured,
 }
 
 // ---------------------------------------------------------------------------

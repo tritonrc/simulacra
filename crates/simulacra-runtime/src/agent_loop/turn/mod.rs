@@ -106,10 +106,14 @@ impl AgentLoop {
         self.journal_entry(JournalEntryKind::TurnStart)?;
         self.consume_replay_entry(&JournalEntryKind::TurnStart)?;
 
+        let profile = self.provider.profile();
         let context_limit = self
             .config
             .context_token_limit
-            .unwrap_or_else(|| default_context_limit(&self.config.model));
+            .unwrap_or_else(|| match profile {
+                Some(profile) => profile.context_token_limit.unwrap_or(CONTEXT_TOKEN_LIMIT),
+                None => default_context_limit(&self.config.model),
+            });
         let remaining_tokens = compaction_token_limit(
             self.budget.max_tokens,
             self.budget.used_tokens,
@@ -241,7 +245,7 @@ impl AgentLoop {
 
         let mut denials = feedback::ToolDenials::default();
         if let Some(ref pipeline) = self.pipeline {
-            let after_ctx = serde_json::json!({
+            let mut after_ctx = serde_json::json!({
                 "agent_id": &self.config.agent_id.0,
                 "request_complete": request_complete,
                 "request_model": &self.config.model,
@@ -255,8 +259,13 @@ impl AgentLoop {
                     "cache_read_input_tokens": response.token_usage.cache_read_input_tokens,
                     "cache_write_input_tokens": response.token_usage.cache_write_input_tokens,
                 },
-            })
-            .to_string();
+            });
+            // Journaled replies predate provider attribution. Never credit a
+            // replay to the provider selected for the live frontier.
+            if let Some(profile) = profile.filter(|_| !replayed) {
+                after_ctx["request_provider"] = profile.provider_name.into();
+            }
+            let after_ctx = after_ctx.to_string();
             match pipeline.run_after_observed(
                 simulacra_hooks::Operation::Llm,
                 &after_ctx,
