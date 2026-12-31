@@ -73,6 +73,30 @@ pub struct ProviderContentBlock {
     pub value: serde_json::Value,
 }
 
+impl ProviderContentBlock {
+    /// A base64 tool result image, shared across providers.
+    pub fn inline_image(media_type: &str, data: &str) -> Self {
+        Self::image(serde_json::json!({
+            "type": "base64", "media_type": media_type, "data": data,
+        }))
+    }
+
+    /// A tool result image available only to the provider that issued its id.
+    pub fn file_image(id: &str) -> Self {
+        Self::image(serde_json::json!({ "type": "file", "file_id": id }))
+    }
+
+    // Preserve the on-disk representation used by journals and context accounting.
+    fn image(source: serde_json::Value) -> Self {
+        let mut value = serde_json::json!({ "type": "image" });
+        value["source"] = source;
+        Self {
+            provider: "anthropic".into(),
+            value,
+        }
+    }
+}
+
 /// Token usage from a provider response.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TokenUsage {

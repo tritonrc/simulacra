@@ -12,7 +12,7 @@ gemini = []
 
 [dependencies]
 simulacra-types.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["multipart"] }
 tokio.workspace = true
 thiserror.workspace = true
 serde.workspace = true
@@ -22,5 +22,6 @@ opentelemetry.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 rust_decimal.workspace = true
 tracing-subscriber.workspace = true

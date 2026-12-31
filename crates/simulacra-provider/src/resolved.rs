@@ -293,6 +293,22 @@ impl ResolvedModel {
         }
     }
 
+    /// An uploader for this binding, or `None` when tool images travel inline.
+    /// Obtain the store once per binding and clone it to reuse its HTTP client.
+    pub fn file_store(&self) -> Option<crate::ProviderFileStore> {
+        match &self.reference.backend {
+            #[cfg(feature = "anthropic")]
+            Backend::Anthropic { base_url } => Some(crate::ProviderFileStore::anthropic(
+                &self.key,
+                base_url.as_deref(),
+            )),
+            #[cfg(feature = "openai")]
+            Backend::Gateway { .. } | Backend::Responses { .. } => None,
+            #[cfg(feature = "gemini")]
+            Backend::Interactions { .. } => None,
+        }
+    }
+
     pub fn agent(&self) -> Box<dyn Provider> {
         self.client(true)
     }

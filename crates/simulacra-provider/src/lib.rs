@@ -9,6 +9,11 @@ pub use simulacra_types::{
 };
 
 #[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
+mod files;
+#[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
+pub use files::{ProviderFileError, ProviderFileStore};
+
+#[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
 mod resolved;
 #[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
 pub use resolved::{ModelError, ModelRef, ResolvedModel};
