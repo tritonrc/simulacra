@@ -68,3 +68,4 @@
 | [S095](S095-child-token-settlement.md) | Settle a child's verified token use on failure | Active | `simulacra-runtime` |
 | [S096](S096-gateway-account-limits.md) | Recognize explicit account limits on gateway HTTP 429s | Active | `simulacra-provider` |
 | [S097](S097-legacy-agent-policy.md) | Preserve request policy for raw Anthropic agent settings | Active | `simulacra-provider` |
+| [S098](S098-stop-reason-diagnostics.md) | Bound stop reasons in diagnostics | Active | `simulacra-types`, `simulacra-provider`, `simulacra-runtime` |

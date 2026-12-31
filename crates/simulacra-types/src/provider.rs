@@ -28,17 +28,34 @@ pub enum FinishReason {
 }
 
 impl FinishReason {
-    /// The provider-facing string this reason corresponds to. Used for OTel
-    /// GenAI span attributes so an `Other` reason surfaces its raw value
-    /// rather than a generic label.
-    pub fn as_raw(&self) -> &str {
+    /// A bounded label for logs and spans. An `Other` value may contain
+    /// private data, so only exact public codes can appear in diagnostics.
+    pub fn telemetry_label(&self) -> &'static str {
+        const PUBLIC_CODES: [&str; 4] = [
+            "pause_turn",
+            "model_context_window_exceeded",
+            "function_call",
+            "missing",
+        ];
         match self {
             FinishReason::EndTurn => "end_turn",
             FinishReason::ToolUse => "tool_use",
             FinishReason::MaxTokens => "max_tokens",
             FinishReason::StopSequence => "stop_sequence",
             FinishReason::Refusal => "refusal",
+            FinishReason::Other(raw) => PUBLIC_CODES
+                .into_iter()
+                .find(|&code| code == raw.as_str())
+                .unwrap_or("other"),
+        }
+    }
+
+    /// The provider-facing string, including the full value carried by
+    /// `Other`. Use [`Self::telemetry_label`] for logs and spans.
+    pub fn as_raw(&self) -> &str {
+        match self {
             FinishReason::Other(raw) => raw,
+            _ => self.telemetry_label(),
         }
     }
 }

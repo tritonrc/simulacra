@@ -76,7 +76,7 @@ pub(super) fn record(
 
     let Ok(reply) = result else { return };
     // The response ID and returned model can echo secrets. Only the caller receives them.
-    if let Ok(reasons) = serde_json::to_string(&[reply.finish_reason.as_raw()]) {
+    if let Ok(reasons) = serde_json::to_string(&[reply.finish_reason.telemetry_label()]) {
         span.record("gen_ai.response.finish_reasons", reasons.as_str());
     }
     tracing::info!(

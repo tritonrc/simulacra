@@ -108,6 +108,12 @@ impl ProviderMeters {
     }
 }
 
+fn record_finish_reason(span: &tracing::Span, reason: &simulacra_types::FinishReason) {
+    if let Ok(reasons) = serde_json::to_string(&[reason.telemetry_label()]) {
+        span.record("gen_ai.response.finish_reasons", reasons.as_str());
+    }
+}
+
 use crate::anthropic::api_types;
 
 // ── HTTP abstraction ───────────────────────────────────────────────
@@ -809,7 +815,7 @@ impl<'a> AnthropicSseAccumulator<'a> {
                 .map(|(_, name, _)| name.as_str())
                 .collect();
             tracing::warn!(
-                finish_reason = ?finish_reason,
+                finish_reason = finish_reason.telemetry_label(),
                 tool_names = ?tool_names,
                 "tool_use block still open when the stream finished; dropping incomplete tool call(s)"
             );
@@ -1177,12 +1183,7 @@ impl AnthropicProvider {
             if let Some(ref id) = provider_resp.provider_response_id {
                 current_span.record("gen_ai.response.id", id.as_str());
             }
-            // Raw provider value, not the enum's Debug name, so an `Other`
-            // reason surfaces its actual stop_reason (e.g. ["refusal"]).
-            let finish_reason_str =
-                serde_json::to_string(provider_resp.finish_reason.as_raw()).unwrap_or_default();
-            let finish_reasons = format!("[{finish_reason_str}]");
-            current_span.record("gen_ai.response.finish_reasons", finish_reasons.as_str());
+            record_finish_reason(&current_span, &provider_resp.finish_reason);
 
             // S010: Emit token usage histogram event
             let total_tokens = provider_resp.token_usage.total();
@@ -1354,12 +1355,7 @@ impl StreamingProvider for AnthropicProvider {
             if let Some(ref id) = provider_resp.provider_response_id {
                 current_span.record("gen_ai.response.id", id.as_str());
             }
-            // Raw provider value, not the enum's Debug name, so an `Other`
-            // reason surfaces its actual stop_reason (e.g. ["refusal"]).
-            let finish_reason_str =
-                serde_json::to_string(provider_resp.finish_reason.as_raw()).unwrap_or_default();
-            let finish_reasons = format!("[{finish_reason_str}]");
-            current_span.record("gen_ai.response.finish_reasons", finish_reasons.as_str());
+            record_finish_reason(&current_span, &provider_resp.finish_reason);
 
             let total_tokens = provider_resp.token_usage.total();
             tracing::info!(
@@ -3934,10 +3930,10 @@ mod tests {
             );
         }
 
-        /// The incident this guards against: a refusal must surface its raw
-        /// stop_reason on the span, not an opaque enum label.
+        /// The chat span keeps the recognized diagnostic labels `refusal`
+        /// and `pause_turn` even though the latter is parsed as `Other`.
         #[tokio::test]
-        async fn refusal_and_unrecognized_stop_reasons_surface_their_raw_value_on_the_span() {
+        async fn refusal_and_public_stop_codes_keep_their_label_on_the_span() {
             let (subscriber, captured) = setup_span_capture();
             let refusal_body = serde_json::to_vec(&serde_json::json!({
                 "id": "msg_refusal_span",

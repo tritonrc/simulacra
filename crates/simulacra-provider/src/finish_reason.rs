@@ -2,8 +2,8 @@
 //! `simulacra_types::FinishReason`. Used by both the Anthropic and OpenAI
 //! clients so an unrecognized value is handled identically everywhere.
 
-/// A provider-supplied stop value lands in journals, spans, and logs, so it
-/// is bounded to a short, safe charset at the source.
+/// Bound the stop value retained for callers and journal replay. It may
+/// still contain private data. Use `FinishReason::telemetry_label` for diagnostics.
 pub(crate) fn sanitize_other_reason(raw: &str) -> String {
     let mut sanitized: String = raw
         .chars()
