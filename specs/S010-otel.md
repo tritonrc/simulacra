@@ -17,12 +17,12 @@ Observability is not a feature. It ships with the feature, like error handling. 
 |---|---|---|
 | `gen_ai.operation.name` | `chat` | Yes |
 | `gen_ai.request.model` | Exact model string | Yes |
-| `gen_ai.provider.name` | `anthropic` \| `openai` \| `ollama` | Yes |
+| `gen_ai.provider.name` | `anthropic` \| `openai` \| `gemini` \| `ollama` | Yes |
 | `gen_ai.usage.input_tokens` | Integer | Yes (on response) |
 | `gen_ai.usage.output_tokens` | Integer | Yes (on response) |
 | `gen_ai.request.temperature` | Float | If set |
 | `gen_ai.request.max_tokens` | Integer | If set |
-| `gen_ai.response.id` | String | Yes (on response) |
+| `gen_ai.response.id` | String | On response, except direct Responses and Interactions. Both omit the returned ID and model per [S088](S088-native-response-privacy.md). |
 | `gen_ai.response.finish_reasons` | JSON array | Yes (on response) |
 | `server.address` | Hostname | Yes |
 | `server.port` | Integer | Yes |

@@ -484,9 +484,9 @@ Client spans (per LLM call):
 - Span name: `{gen_ai.operation.name} {gen_ai.request.model}` (e.g. `chat claude-sonnet-4-20250514`)
 - `gen_ai.operation.name`: `chat` for completions, `embeddings` for embeddings
 - `gen_ai.request.model`: exact model string requested
-- `gen_ai.response.model`: actual model used (may differ from requested)
-- `gen_ai.provider.name`: `anthropic`, `openai`, `ollama`
-- `gen_ai.response.id`: provider response ID (e.g. `msg_01XFDUDYJgAACzvnptvVoYEL`)
+- `gen_ai.response.model` records the returned model where available. Direct OpenAI Responses and Gemini Interactions omit it.
+- `gen_ai.provider.name` identifies the provider, including `anthropic`, `openai`, `gemini` and `ollama`.
+- `gen_ai.response.id` records the response ID where available. Direct Responses and Interactions omit it because both the ID and returned model can echo private data. Use `gen_ai.request.model` for attribution. See [S088](../specs/S088-native-response-privacy.md).
 - `gen_ai.response.finish_reasons`: `["end_turn"]`, `["tool_use"]`, `["max_tokens"]`
 - `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`: token counts from response
 - `gen_ai.request.temperature`, `gen_ai.request.max_tokens`: request parameters

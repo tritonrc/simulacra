@@ -54,3 +54,4 @@
 | [S083](S083-native-request-limits.md) | Bound individual requests within a multi-turn budget | Active | `simulacra-provider` |
 | [S084](S084-gemini-boundaries.md) | Preserve Gemini text at tool cutoffs and validate wire inputs | Active | `simulacra-provider` |
 | [S086](S086-provider-error-logs.md) | Keep rejected request details out of provider telemetry | Active | `simulacra-provider` |
+| [S088](S088-native-response-privacy.md) | Keep native response metadata out of telemetry | Active | `simulacra-provider` |

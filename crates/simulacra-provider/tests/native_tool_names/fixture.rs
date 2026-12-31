@@ -123,7 +123,7 @@ impl Delivery {
 
 pub(super) async fn fixture(model: &str) -> (TcpListener, Box<dyn Provider>) {
     // The first fixture installs the collector for the whole test binary.
-    native_telemetry::install_with_trace_target(Some("simulacra_provider"));
+    native_telemetry::install();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let model: ModelRef = model.parse().unwrap();
     let agent = model

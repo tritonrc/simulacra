@@ -26,29 +26,73 @@ const MODES: [&str; 3] = ["buffered", "forced", "streamed"];
 
 #[tokio::test(flavor = "current_thread")]
 async fn all_call_modes_emit_chat_spans_and_metrics_for_the_requested_model() {
+    const ID_MARKER: &str = "s088-private-response-id";
+    const MODEL_MARKER: &str = "s088-private-openai-model";
+    let id = format!("resp_{ID_MARKER}_{KEY}");
+    let actual_model = format!("gpt-sk-{MODEL_MARKER}");
     for (mode, model) in MODES.into_iter().zip(MODELS) {
-        let (output, finish) = if mode == "buffered" {
+        let (mut output, finish) = if mode == "buffered" {
             let mut output = response(json!([text_item("Partial answer")]));
             output["status"] = json!("incomplete");
             output["incomplete_details"] = json!({"reason":"max_output_tokens"});
-            (output, "max_tokens")
+            (output, FinishReason::MaxTokens)
         } else {
             (
                 response(json!([function("fc_a", "call_a", r#"{"id":1}"#)])),
-                "tool_use",
+                FinishReason::ToolUse,
             )
         };
+        output["id"] = json!(id);
+        output["model"] = json!(actual_model);
         let canned = if mode == "streamed" {
-            CannedResponse::sse(super::stream::terminal("response.completed", output))
+            let created = json!({
+                "id": id, "model": actual_model, "object": "response",
+                "status": "in_progress", "output": [], "usage": null
+            });
+            let sse = stream::event("response.created", 0, json!({"response": created}))
+                + &stream::event("response.completed", 1, json!({"response": output}));
+            CannedResponse::sse(sse.into_bytes())
         } else {
             CannedResponse::json(200, output)
         };
         let server = FakeHttpClient::new(canned);
         let agent = named_model_at(&server.base_url(), model).agent();
         let (reply, recorded) = capture(call(mode, &*agent)).await;
-        assert_usage(&reply.unwrap());
-        assert_private(recorded.logs());
-        recorded.assert_usage("openai", model, [24, 9, 6], finish);
+        let request = server.first_request();
+        assert_eq!(server.requests.lock().unwrap().len(), 1, "{mode}");
+        assert_eq!(request.path, format!("/custom/v1/responses?token={QUERY}"));
+        assert_eq!(request.headers["authorization"], format!("Bearer {KEY}"));
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["model"], model, "{mode}");
+        assert_eq!(body["stream"] == true, mode == "streamed", "{mode}");
+        if mode == "forced" {
+            assert_eq!(
+                body["tool_choice"],
+                json!({"type":"function","name":"lookup"})
+            );
+        }
+
+        let reply = reply.unwrap();
+        assert_eq!(
+            reply.provider_response_id.as_deref(),
+            Some(id.as_str()),
+            "{mode}"
+        );
+        assert_eq!(reply.model, actual_model, "{mode}");
+        assert_eq!(reply.finish_reason, finish, "{mode}");
+        assert_eq!(reply.token_usage.total(), 33, "{mode}");
+        if mode == "buffered" {
+            assert_eq!(reply.message.content, "Partial answer");
+        } else {
+            let [tool] = reply.message.tool_calls.as_slice() else {
+                panic!("{mode}: expected one lookup call");
+            };
+            assert_eq!(tool.name, "lookup", "{mode}");
+            assert_eq!(tool.arguments, json!({"id":1}), "{mode}");
+        }
+        recorded.assert_usage("openai", model, [24, 9, 6], finish.as_raw());
+        recorded
+            .assert_response_metadata_private(&[KEY, QUERY, RAW, ID_MARKER, MODEL_MARKER], mode);
     }
 }
 

@@ -22,25 +22,16 @@ thread_local! {
 }
 
 pub fn install() {
-    install_with_trace_target(None);
-}
-
-pub fn install_with_trace_target(target: Option<&str>) {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
         opentelemetry::global::set_meter_provider(TestMeter);
-        let subscriber = tracing_subscriber::fmt()
+        tracing_subscriber::fmt()
             .with_ansi(false)
             .without_time()
             .with_span_events(FmtSpan::CLOSE)
-            .with_writer(|| Writer);
-        if let Some(target) = target {
-            subscriber
-                .with_env_filter(format!("info,{target}=trace"))
-                .init();
-        } else {
-            subscriber.init();
-        }
+            .with_writer(|| Writer)
+            .with_env_filter("info,simulacra_provider=trace")
+            .init();
     });
 }
 
@@ -133,6 +124,28 @@ impl Capture {
             })
     }
 
+    pub fn assert_response_metadata_private(&self, markers: &[&str], mode: &str) {
+        for forbidden in ["gen_ai.response.id", "gen_ai.response.model"]
+            .into_iter()
+            .chain(markers.iter().copied())
+        {
+            assert!(
+                !self.logs().contains(forbidden),
+                "{mode}: forbidden response metadata in a span or event: {forbidden}"
+            );
+            for (name, _, attrs) in &self.metrics {
+                assert!(
+                    !name.contains(forbidden)
+                        && attrs.iter().all(|attr| {
+                            !attr.key.as_str().contains(forbidden)
+                                && !attr.value.as_str().contains(forbidden)
+                        }),
+                    "{mode}: forbidden response metadata in metric {name}: {forbidden}"
+                );
+            }
+        }
+    }
+
     pub fn assert_usage(
         &self,
         provider: &str,
@@ -178,12 +191,19 @@ impl Capture {
                 Some(cached as f64),
                 None,
             ),
+            ("simulacra.context.cache.write_tokens", Some(0.0), None),
             (
                 "simulacra.context.cache.hit_ratio",
                 Some(cached as f64 / input as f64),
                 None,
             ),
         ] {
+            let count = if token_type.is_some() { 2 } else { 1 };
+            assert_eq!(
+                self.measurements(name).count(),
+                count,
+                "{provider} {model} {name}"
+            );
             assert!(
                 self.measurements(name).any(|(recorded, attrs)| {
                     let has = |key: &str, value: &str| {
