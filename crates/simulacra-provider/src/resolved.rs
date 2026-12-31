@@ -298,19 +298,9 @@ impl ResolvedModel {
             #[cfg(feature = "anthropic")]
             Backend::Anthropic { .. } => self.anthropic_policy.agent_profile(self.model()),
             #[cfg(feature = "openai")]
-            Backend::Responses { .. } => ProviderProfile {
-                provider_name: self.provider_name(),
-                context_token_limit: None,
-                image_tokens: None,
-                max_output_tokens: None,
-            },
+            Backend::Responses { .. } => self.native_profile(),
             #[cfg(feature = "gemini")]
-            Backend::Interactions { .. } => ProviderProfile {
-                provider_name: self.provider_name(),
-                context_token_limit: None,
-                image_tokens: None,
-                max_output_tokens: None,
-            },
+            Backend::Interactions { .. } => self.native_profile(),
             #[cfg(feature = "openai")]
             Backend::Gateway {
                 context_token_limit,
@@ -322,6 +312,35 @@ impl ResolvedModel {
                 image_tokens,
                 max_output_tokens: None,
             },
+        }
+    }
+
+    #[cfg(any(feature = "openai", feature = "gemini"))]
+    fn native_profile(&self) -> ProviderProfile {
+        let context_token_limit = match (&self.reference.backend, self.model()) {
+            #[cfg(feature = "openai")]
+            (
+                Backend::Responses { .. },
+                "gpt-6.3-astra" | "gpt-6.2-sol" | "gpt-6.1-terra" | "gpt-6-sol" | "gpt-6-luna"
+                | "gpt-5.6-sol",
+            ) => Some(400_000),
+            #[cfg(feature = "gemini")]
+            (
+                Backend::Interactions { .. },
+                "gemini-4-carbon"
+                | "gemini-4-neon"
+                | "gemini-4-hydrogen"
+                | "gemini-3.8-flash"
+                | "gemini-3.7-flash"
+                | "gemini-3.5-flash-lite",
+            ) => Some(400_000),
+            _ => None,
+        };
+        ProviderProfile {
+            provider_name: self.provider_name(),
+            context_token_limit,
+            image_tokens: None,
+            max_output_tokens: None,
         }
     }
 
