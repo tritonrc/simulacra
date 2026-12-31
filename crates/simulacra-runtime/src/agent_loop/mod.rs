@@ -38,6 +38,7 @@ use std::time::Instant;
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::Counter;
 use rust_decimal::Decimal;
+use simulacra_context::DEFAULT_CONTEXT_TOKEN_LIMIT as CONTEXT_TOKEN_LIMIT;
 use simulacra_hooks::pipeline::HookPipeline;
 use simulacra_tool::ToolRegistry;
 use simulacra_types::{
@@ -56,11 +57,6 @@ use replay_helpers::{
 };
 use tool_execution::execute_tool_live;
 use tool_runtime::{ToolCallRuntime, ToolExecutionResult};
-
-/// Fallback compaction target when the model's context window is unknown.
-/// Deliberately conservative: an unknown model gets the historical 128k
-/// ceiling rather than a guess that might exceed its real window.
-const CONTEXT_TOKEN_LIMIT: u64 = 128_000;
 
 fn default_context_limit(model: &str) -> u64 {
     simulacra_provider::legacy_context_limit(model).unwrap_or(CONTEXT_TOKEN_LIMIT)
