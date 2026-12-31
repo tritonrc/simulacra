@@ -32,6 +32,7 @@ const DEFAULT_BASE_URL: &str = "https://api.openai.com";
 pub struct OpenAiProvider {
     config: OpenAiConfig,
     http: Box<dyn HttpClient>,
+    profile: Option<crate::ProviderProfile>,
 }
 
 impl OpenAiProvider {
@@ -56,7 +57,13 @@ impl OpenAiProvider {
         Self {
             config,
             http: Box::new(ReqwestClient::new()),
+            profile: None,
         }
+    }
+
+    pub(crate) fn with_profile(mut self, profile: crate::ProviderProfile) -> Self {
+        self.profile = Some(profile);
+        self
     }
 
     /// Build the request body JSON.
@@ -509,6 +516,44 @@ impl HttpStreamSink for OpenAiStreamEmitter<'_> {
 }
 
 impl Provider for OpenAiProvider {
+    fn profile(&self) -> Option<crate::ProviderProfile> {
+        self.profile
+    }
+
+    fn chat_forcing_tool<'a>(
+        &'a self,
+        messages: &'a [Message],
+        tools: &'a [ToolDefinition],
+        budget: &'a mut ResourceBudget,
+        tool_name: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<ProviderResponse, ProviderError>> + Send + 'a>> {
+        // Some gateway templates only accept a single system message and
+        // lack tool_choice support. Keep the host's instruction in that message.
+        Box::pin(async move {
+            let mut messages = messages.to_vec();
+            let instruction = format!("Respond only by calling the `{tool_name}` tool.");
+            if let Some(system) = messages
+                .first_mut()
+                .filter(|m| m.role == Role::System && !m.is_request_hint())
+            {
+                system.content.push_str("\n\n");
+                system.content.push_str(&instruction);
+            } else {
+                messages.insert(
+                    0,
+                    Message {
+                        role: Role::System,
+                        content: instruction,
+                        tool_calls: Vec::new(),
+                        tool_call_id: None,
+                        provider_content: Vec::new(),
+                    },
+                );
+            }
+            self.chat(&messages, tools, budget).await
+        })
+    }
+
     fn chat<'a>(
         &'a self,
         messages: &'a [Message],
@@ -1120,6 +1165,7 @@ mod tests {
         let mut headers = HashMap::new();
         headers.insert("content-type".to_owned(), "text/event-stream".to_owned());
         let provider = OpenAiProvider {
+            profile: None,
             config: OpenAiConfig::new("https://example.invalid", "test-key", "gpt-4o-mini"),
             http: Box::new(FakeHttpClient::with_response_and_headers(
                 200,
@@ -1176,6 +1222,7 @@ mod tests {
         let mut headers = HashMap::new();
         headers.insert("content-type".to_owned(), "text/event-stream".to_owned());
         let provider = OpenAiProvider {
+            profile: None,
             config: OpenAiConfig::new("https://example.invalid", "test-key", "gpt-4o-mini"),
             http: Box::new(FakeHttpClient::with_response_and_headers(
                 200,

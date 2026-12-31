@@ -855,6 +855,20 @@ impl HttpStreamSink for AnthropicStreamEmitter<'_> {
 }
 
 impl Provider for AnthropicProvider {
+    fn profile(&self) -> Option<crate::ProviderProfile> {
+        Some(super::policy::profile(&self.model, self.max_output_tokens))
+    }
+
+    fn chat_forcing_tool<'a>(
+        &'a self,
+        messages: &'a [Message],
+        tools: &'a [ToolDefinition],
+        budget: &'a mut ResourceBudget,
+        tool_name: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<ProviderResponse, ProviderError>> + Send + 'a>> {
+        AnthropicProvider::chat_forcing_tool(self, messages, tools, budget, tool_name)
+    }
+
     fn chat<'a>(
         &'a self,
         messages: &'a [Message],

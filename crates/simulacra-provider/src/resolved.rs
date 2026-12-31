@@ -1,0 +1,277 @@
+//! Bind an explicit model to its own credential once at startup. The host
+//! supplies model, credential and endpoint settings.
+
+use std::{fmt, str::FromStr};
+
+use crate::{Provider, ProviderProfile};
+
+/// Invalid configuration. Errors deliberately omit untrusted values.
+#[derive(Debug, thiserror::Error)]
+pub enum ModelError {
+    #[error("expected a provider/model reference with a nonempty model id")]
+    InvalidModel,
+    #[error("unknown or disabled provider, select an enabled provider")]
+    UnsupportedProvider,
+    #[error("supply a nonempty provider API key")]
+    MissingKey,
+    #[error("remove embedded control characters from the provider API key")]
+    InvalidKey,
+    #[error("use an HTTP(S) provider URL with a host and without credentials")]
+    InvalidEndpoint,
+    #[error("context window and image cost must be positive when supplied")]
+    InvalidLimit,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Backend {
+    #[cfg(feature = "anthropic")]
+    Anthropic { base_url: Option<String> },
+    #[cfg(feature = "openai")]
+    Gateway {
+        base_url: String,
+        context_token_limit: Option<u64>,
+        image_tokens: Option<u64>,
+    },
+}
+
+impl Backend {
+    fn direct(name: &str) -> Result<Self, ModelError> {
+        match name {
+            #[cfg(feature = "anthropic")]
+            "anthropic" => Ok(Self::Anthropic { base_url: None }),
+            _ => Err(ModelError::UnsupportedProvider),
+        }
+    }
+}
+
+/// An operator-selected provider and model, before credential resolution.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ModelRef {
+    backend: Backend,
+    model: String,
+}
+
+impl fmt::Debug for ModelRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModelRef")
+            .field("provider", &self.provider_name())
+            .field("model", &self.model)
+            .finish()
+    }
+}
+
+impl FromStr for ModelRef {
+    type Err = ModelError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let (name, model) = value.split_once('/').ok_or(ModelError::InvalidModel)?;
+        if model.is_empty()
+            || !model
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+        {
+            return Err(ModelError::InvalidModel);
+        }
+        Ok(Self {
+            backend: Backend::direct(name)?,
+            model: model.to_owned(),
+        })
+    }
+}
+
+impl ModelRef {
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    pub fn provider_name(&self) -> &'static str {
+        match self.backend {
+            #[cfg(feature = "anthropic")]
+            Backend::Anthropic { .. } => "anthropic",
+            #[cfg(feature = "openai")]
+            Backend::Gateway { .. } => "openai_gateway",
+        }
+    }
+
+    /// The name a host can look up in its own credential store.
+    pub fn credential_key(&self) -> &'static str {
+        match self.backend {
+            #[cfg(feature = "anthropic")]
+            Backend::Anthropic { .. } => "ANTHROPIC_API_KEY",
+            #[cfg(feature = "openai")]
+            Backend::Gateway { .. } => "LLM_GATEWAY_API_KEY",
+        }
+    }
+
+    pub fn bind(&self, key: &str) -> Result<ResolvedModel, ModelError> {
+        let key = key.trim();
+        if key.is_empty() {
+            return Err(ModelError::MissingKey);
+        }
+        if key.chars().any(char::is_control) {
+            return Err(ModelError::InvalidKey);
+        }
+        if self.model.trim().is_empty() {
+            return Err(ModelError::InvalidModel);
+        }
+        Ok(ResolvedModel {
+            key: key.to_owned(),
+            reference: self.clone(),
+        })
+    }
+}
+
+fn validate_endpoint(value: &str) -> Result<(), ModelError> {
+    // The URL parser repairs malformed HTTP URLs such as "https:///path"
+    // by moving a path segment into the host. Require an explicit authority
+    // before allowing the client to send credentials there.
+    let url = url::Url::parse(value).map_err(|_| ModelError::InvalidEndpoint)?;
+    let authority = value
+        .split_once("://")
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case(url.scheme()))
+        .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
+        .ok_or(ModelError::InvalidEndpoint)?;
+    if authority.is_empty()
+        || authority.contains('@')
+        || value.contains(['\\', '\n', '\r', '\t'])
+        || !matches!(url.scheme(), "http" | "https")
+        || !url.has_host()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(ModelError::InvalidEndpoint);
+    }
+    Ok(())
+}
+
+/// Validated model selection and credentials. Create a new agent or side-call
+/// client from this binding without re-reading the host's configuration.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ResolvedModel {
+    reference: ModelRef,
+    key: String,
+}
+
+impl fmt::Debug for ResolvedModel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResolvedModel")
+            .field("provider", &self.provider_name())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ResolvedModel {
+    /// Legacy model ids can contain a vendor prefix or a window suffix.
+    pub fn anthropic(model: &str, key: &str) -> Result<Self, ModelError> {
+        ModelRef {
+            backend: Backend::direct("anthropic")?,
+            model: model.to_owned(),
+        }
+        .bind(key)
+    }
+
+    /// Bind a Chat Completions gateway with host-supplied context estimates.
+    #[cfg(feature = "openai")]
+    pub fn gateway(
+        model: &str,
+        key: &str,
+        base_url: &str,
+        context_tokens: Option<u64>,
+        image_tokens: Option<u64>,
+    ) -> Result<Self, ModelError> {
+        validate_endpoint(base_url)?;
+        if context_tokens == Some(0) || image_tokens == Some(0) {
+            return Err(ModelError::InvalidLimit);
+        }
+        ModelRef {
+            backend: Backend::Gateway {
+                base_url: base_url.to_owned(),
+                // Reserve one fifth of the window, rounding the reserve up.
+                context_token_limit: context_tokens.map(|n| (n - n.div_ceil(5)).max(1)),
+                image_tokens,
+            },
+            model: model.to_owned(),
+        }
+        .bind(key)
+    }
+
+    /// Override the service origin for a trusted compatible deployment.
+    pub fn with_base_url(mut self, value: &str) -> Result<Self, ModelError> {
+        validate_endpoint(value)?;
+        match &mut self.reference.backend {
+            #[cfg(feature = "anthropic")]
+            Backend::Anthropic { base_url } => *base_url = Some(value.to_owned()),
+            #[cfg(feature = "openai")]
+            Backend::Gateway { base_url, .. } => *base_url = value.to_owned(),
+        }
+        Ok(self)
+    }
+
+    pub fn model(&self) -> &str {
+        self.reference.model()
+    }
+
+    pub fn provider_name(&self) -> &'static str {
+        self.reference.provider_name()
+    }
+
+    /// Hosts should copy the context target and image token estimate into
+    /// their agent loop configuration. Side calls may use smaller output caps.
+    pub fn profile(&self) -> ProviderProfile {
+        match self.reference.backend {
+            #[cfg(feature = "anthropic")]
+            Backend::Anthropic { .. } => crate::anthropic::policy::agent_profile(self.model()),
+            #[cfg(feature = "openai")]
+            Backend::Gateway {
+                context_token_limit,
+                image_tokens,
+                ..
+            } => ProviderProfile {
+                provider_name: self.provider_name(),
+                context_token_limit,
+                image_tokens,
+                max_output_tokens: None,
+            },
+        }
+    }
+
+    pub fn agent(&self) -> Box<dyn Provider> {
+        self.client(true)
+    }
+
+    pub fn side_call(&self) -> Box<dyn Provider> {
+        self.client(false)
+    }
+
+    fn client(&self, _agent: bool) -> Box<dyn Provider> {
+        match self.reference.backend {
+            #[cfg(feature = "anthropic")]
+            Backend::Anthropic { ref base_url } => {
+                let mut client = crate::AnthropicProvider::new(&self.key, self.model());
+                if let Some(url) = base_url {
+                    client = client.with_base_url(url);
+                }
+                if _agent {
+                    client = crate::anthropic::policy::agent(client);
+                }
+                Box::new(client)
+            }
+            #[cfg(feature = "openai")]
+            Backend::Gateway { ref base_url, .. } => {
+                let config = crate::OpenAiConfig::new(base_url, &self.key, self.model());
+                Box::new(crate::OpenAiProvider::with_config(config).with_profile(self.profile()))
+            }
+        }
+    }
+
+    /// Some models spend their entire short-answer allowance on reasoning.
+    pub fn side_call_limit(&self, requested: u32) -> u64 {
+        let minimum = match self.reference.backend {
+            #[cfg(feature = "anthropic")]
+            Backend::Anthropic { .. } => 1,
+            #[cfg(feature = "openai")]
+            Backend::Gateway { .. } => 1_024,
+        };
+        u64::from(requested.max(minimum))
+    }
+}
