@@ -1,4 +1,4 @@
-//! Fake OpenAI-compatible upstream over a real local TCP socket.
+//! Fake provider upstream over a real local TCP socket.
 #![allow(dead_code)]
 
 use rust_decimal::Decimal;
@@ -54,6 +54,12 @@ pub struct FakeHttpClient {
 
 impl FakeHttpClient {
     pub fn new(response: CannedResponse) -> Self {
+        Self::responding(move |_| response.clone())
+    }
+
+    pub fn responding(
+        respond: impl Fn(&CapturedRequest) -> CannedResponse + Send + 'static,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("fake upstream should bind");
         listener
             .set_nonblocking(true)
@@ -63,11 +69,9 @@ impl FakeHttpClient {
             .expect("listener should have a local addr");
         let requests = Arc::new(Mutex::new(Vec::new()));
         let shutdown = Arc::new(AtomicBool::new(false));
-        let response = Arc::new(response);
 
         let requests_for_thread = Arc::clone(&requests);
         let shutdown_for_thread = Arc::clone(&shutdown);
-        let response_for_thread = Arc::clone(&response);
         let handle = thread::spawn(move || {
             while !shutdown_for_thread.load(Ordering::SeqCst) {
                 match listener.accept() {
@@ -77,11 +81,12 @@ impl FakeHttpClient {
                         }
                         let request = read_http_request(&mut stream)
                             .expect("fake upstream should read a complete HTTP request");
+                        let response = respond(&request);
                         requests_for_thread
                             .lock()
                             .unwrap_or_else(|p| p.into_inner())
                             .push(request);
-                        write_http_response(&mut stream, &response_for_thread)
+                        write_http_response(&mut stream, &response)
                             .expect("fake upstream should write a response");
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {

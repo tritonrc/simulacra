@@ -246,6 +246,8 @@ mod tests {
     #[tokio::test]
     async fn malformed_tool_arguments_are_logged_by_length_not_content() {
         const SSE: &str = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":10}}}\n\n",
             "event: content_block_start\n",
             "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"workspace_write\"}}\n\n",
             "event: content_block_delta\n",
@@ -260,7 +262,15 @@ mod tests {
             .finish();
         let _guard = tracing::subscriber::set_default(subscriber);
 
-        let _ = stream(SSE).await;
+        let result = stream(SSE).await;
+        assert!(
+            matches!(
+                &result,
+                Err(ProviderError::MalformedToolInput { tool_name, raw_len: 28 })
+                    if tool_name == "workspace_write"
+            ),
+            "expected malformed tool input, got {result:?}"
+        );
 
         let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
         assert!(

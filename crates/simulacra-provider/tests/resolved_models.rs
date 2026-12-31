@@ -3,11 +3,19 @@ mod support;
 use std::fmt::{Debug, Display};
 use std::future::Future;
 use std::pin::Pin;
+#[cfg(feature = "anthropic")]
+use std::sync::Mutex;
 
 use serde_json::{Value, json};
+#[cfg(feature = "anthropic")]
+use simulacra_provider::cache_breakpoint_before;
 use simulacra_provider::{ModelRef, Provider, ProviderError, ResolvedModel};
+#[cfg(feature = "anthropic")]
+use simulacra_types::{FinishReason, ProviderStreamEvent, ProviderStreamSink};
 use simulacra_types::{Message, ProviderResponse, ResourceBudget, Role, ToolDefinition};
-use support::{CannedResponse, FakeHttpClient, fresh_budget, success_response_json, user_message};
+#[cfg(feature = "openai")]
+use support::success_response_json;
+use support::{CannedResponse, FakeHttpClient, fresh_budget, user_message};
 
 const KEY: &str = "s075-fixture-key";
 const QUERY: &str = "s075-private-query";
@@ -66,11 +74,21 @@ fn binding_and_legacy_constructors_validate_and_keep_secrets_private() {
     let anthropic = ResolvedModel::anthropic("anthropic/claude-haiku-4-5[1m]", KEY).unwrap();
     assert_eq!(anthropic.model(), "anthropic/claude-haiku-4-5[1m]");
     assert_eq!(anthropic.provider_name(), "anthropic");
-    let gateway = ResolvedModel::gateway("vendor/model", KEY, &url, None, None).unwrap();
-    assert_eq!(gateway.model(), "vendor/model");
-    assert_eq!(gateway.provider_name(), "openai_gateway");
+    #[cfg(feature = "openai")]
+    let gateway = {
+        let gateway = ResolvedModel::gateway("vendor/model", KEY, &url, None, None).unwrap();
+        assert_eq!(gateway.model(), "vendor/model");
+        assert_eq!(gateway.provider_name(), "openai_gateway");
+        gateway
+    };
     let anthropic = anthropic.with_base_url(&url).unwrap();
-    for model in [&gateway, &anthropic, &bound] {
+    let models = [
+        &anthropic,
+        &bound,
+        #[cfg(feature = "openai")]
+        &gateway,
+    ];
+    for model in models {
         let debug = format!("{model:?}");
         assert!(!debug.contains(KEY) && !debug.contains(QUERY));
     }
@@ -82,6 +100,7 @@ fn binding_and_legacy_constructors_validate_and_keep_secrets_private() {
         ResolvedModel::anthropic("model", &key_with_nul).unwrap_err(),
         &[KEY, suffix],
     );
+    #[cfg(feature = "openai")]
     for (model, key, context, image) in [
         (" ", KEY, None, None),
         ("model", " ", None, None),
@@ -105,16 +124,19 @@ fn binding_and_legacy_constructors_validate_and_keep_secrets_private() {
         r"https://gateway.example\v1",
     ] {
         let secrets = [KEY, QUERY, url, "s075-user", "s075-password"];
-        let error = ResolvedModel::gateway("vendor/model", KEY, url, None, None).unwrap_err();
-        assert_private(error, &secrets);
-        for model in [&anthropic, &gateway] {
-            assert_private(model.clone().with_base_url(url).unwrap_err(), &secrets);
+        #[cfg(feature = "openai")]
+        {
+            let error = ResolvedModel::gateway("vendor/model", KEY, url, None, None).unwrap_err();
+            assert_private(error, &secrets);
+            assert_private(gateway.clone().with_base_url(url).unwrap_err(), &secrets);
         }
+        assert_private(anthropic.clone().with_base_url(url).unwrap_err(), &secrets);
     }
 }
 
 #[test]
 fn factory_exposes_matching_profiles_fresh_clients_and_side_call_limits() {
+    #[cfg(feature = "openai")]
     for (window, image, target) in [
         (Some(101), Some(768), Some(80)),
         (Some(u64::MAX - 1), None, Some(14_757_395_258_967_641_291)),
@@ -246,9 +268,17 @@ async fn anthropic_agent_policy_reaches_the_wire_for_each_model_family() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+#[cfg(feature = "anthropic")]
 #[tokio::test(flavor = "current_thread")]
-async fn anthropic_factory_preserves_plain_side_calls_and_native_forcing() {
-    let fake = anthropic_upstream();
+async fn only_streaming_agent_calls_opt_in_to_anthropic_sse() {
+    let fake = FakeHttpClient::responding(|request| {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        if body["stream"] == json!(true) {
+            CannedResponse::sse(ANTHROPIC_SSE.to_vec())
+        } else {
+            anthropic_json_reply()
+        }
+    });
     let reference: ModelRef = "anthropic/claude-mythos-5".parse().unwrap();
     let model = reference
         .bind(&format!(" \t\r\n{KEY}\r\n "))
@@ -256,7 +286,17 @@ async fn anthropic_factory_preserves_plain_side_calls_and_native_forcing() {
         .with_base_url(&format!("{}/custom/v1///?token={QUERY}", fake.base_url()))
         .unwrap();
     let agent = model.agent();
-    let messages = [user_message("hi")];
+    let messages = [
+        user_message("hi"),
+        Message {
+            role: Role::Assistant,
+            ..user_message("stable answer")
+        },
+        Message {
+            provider_content: vec![cache_breakpoint_before()],
+            ..user_message("new context")
+        },
+    ];
     let tools = [ToolDefinition {
         name: "lookup".into(),
         description: "Look up a record".into(),
@@ -270,40 +310,156 @@ async fn anthropic_factory_preserves_plain_side_calls_and_native_forcing() {
         .unwrap();
     assert_eq!(reply.token_usage.input_tokens, 5);
     assert_eq!(reply.token_usage.output_tokens, 3);
-    assert_eq!(budget.used_tokens, 90_000);
+    let events = StreamEvents::default();
+    let streamed_reply = agent
+        .as_streaming()
+        .expect("bound agent supports streaming")
+        .chat_stream(&messages, &tools, &mut budget, &events)
+        .await
+        .unwrap();
     let side = model.side_call();
     side.chat(&messages, &tools, &mut budget).await.unwrap();
+    assert_eq!(budget.used_tokens, 90_000);
 
     let path = format!("/custom/v1/v1/messages?token={QUERY}");
-    let [plain, mut forced, side] = request_bodies(&fake, &path, ("x-api-key", KEY));
+    let [plain, mut forced, mut streamed, side] = request_bodies(&fake, &path, ("x-api-key", KEY));
+    assert!(plain.get("stream").is_none(), "ordinary chat");
+    assert!(forced.get("stream").is_none(), "forced tool chat");
+    assert_eq!(plain["model"], "claude-mythos-5");
     assert_eq!(plain["max_tokens"], 10_000);
+    let mut expected_tools = json!([{
+        "name":"lookup","description":"Look up a record","input_schema":{"type":"object"}
+    }]);
+    assert_eq!(side["tools"], expected_tools);
+    let ephemeral = json!({"type":"ephemeral"});
+    expected_tools[0]["cache_control"] = ephemeral.clone();
+    assert_eq!(plain["tools"], expected_tools);
     assert_eq!(
         forced.as_object_mut().unwrap().remove("tool_choice"),
         Some(json!({"type":"tool","name":"lookup"}))
     );
     assert_eq!(forced, plain);
     assert_eq!(side["max_tokens"], 8192);
-    for field in ["cache_control", "thinking", "tool_choice"] {
+    for field in ["cache_control", "thinking", "tool_choice", "stream"] {
         assert!(side.get(field).is_none(), "{field}");
     }
     assert!(
-        !fake.requests.lock().unwrap()[2]
+        !fake.requests.lock().unwrap()[3]
             .headers
             .contains_key("anthropic-beta")
     );
+    assert_eq!(streamed["cache_control"], ephemeral);
+    assert_eq!(
+        streamed["messages"][1]["content"][0]["cache_control"],
+        ephemeral
+    );
+    assert_eq!(
+        streamed.as_object_mut().unwrap().remove("stream"),
+        Some(json!(true)),
+        "bound agent must request SSE with a JSON boolean"
+    );
+    assert_eq!(streamed, plain, "only stream should change");
+    assert_eq!(
+        events.0.into_inner().unwrap(),
+        [
+            ProviderStreamEvent::TextDelta {
+                text: "Hello".into()
+            },
+            ProviderStreamEvent::TextDelta {
+                text: ", stream!".into()
+            },
+        ]
+    );
+    assert_eq!(streamed_reply.message.content, "Hello, stream!");
+    assert_eq!(
+        streamed_reply.provider_response_id.as_deref(),
+        Some("msg_s089")
+    );
+    assert_eq!(streamed_reply.token_usage.input_tokens, 11);
+    assert_eq!(streamed_reply.token_usage.output_tokens, 7);
+    assert_eq!(streamed_reply.finish_reason, FinishReason::EndTurn);
+}
+
+#[cfg(feature = "anthropic")]
+const ANTHROPIC_SSE: &[u8] = br#"event: message_start
+data: {"type":"message_start","message":{"id":"msg_s089","type":"message","role":"assistant","model":"fixture","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":11,"output_tokens":1}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":", stream!"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":7}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
+"#;
+
+#[cfg(feature = "anthropic")]
+#[derive(Default)]
+struct StreamEvents(Mutex<Vec<ProviderStreamEvent>>);
+
+#[cfg(feature = "anthropic")]
+impl ProviderStreamSink for StreamEvents {
+    fn emit(&self, event: ProviderStreamEvent) {
+        self.0.lock().unwrap().push(event);
+    }
+}
+
+#[cfg(feature = "anthropic")]
+#[tokio::test(flavor = "current_thread")]
+async fn streaming_agent_still_accepts_a_buffered_anthropic_reply() {
+    let fake = anthropic_upstream();
+    let reference: ModelRef = "anthropic/claude-mythos-5".parse().unwrap();
+    let agent = reference
+        .bind(KEY)
+        .unwrap()
+        .with_base_url(&fake.base_url())
+        .unwrap()
+        .agent();
+    let events = StreamEvents::default();
+    let reply = agent
+        .as_streaming()
+        .expect("bound agent supports streaming")
+        .chat_stream(&[user_message("hi")], &[], &mut fresh_budget(), &events)
+        .await
+        .unwrap();
+
+    let [request] = request_bodies(&fake, "/v1/messages", ("x-api-key", KEY));
+    assert_eq!(request.get("stream"), Some(&json!(true)));
+    assert!(events.0.into_inner().unwrap().is_empty());
+    assert_eq!(reply.message.content, "hi");
+    assert_eq!(reply.provider_response_id.as_deref(), Some("msg_s075"));
+    assert_eq!(reply.token_usage.input_tokens, 5);
+    assert_eq!(reply.token_usage.output_tokens, 3);
+    assert_eq!(reply.finish_reason, FinishReason::EndTurn);
 }
 
 fn anthropic_upstream() -> FakeHttpClient {
-    FakeHttpClient::new(CannedResponse::json(
+    FakeHttpClient::new(anthropic_json_reply())
+}
+
+fn anthropic_json_reply() -> CannedResponse {
+    CannedResponse::json(
         200,
         json!({
             "id":"msg_s075", "type":"message", "role":"assistant", "model":"fixture",
             "content":[{"type":"text","text":"hi"}], "stop_reason":"end_turn",
             "usage":{"input_tokens":5,"output_tokens":3}
         }),
-    ))
+    )
 }
 
+#[cfg(feature = "openai")]
 #[tokio::test(flavor = "current_thread")]
 async fn gateway_forcing_merges_into_a_leading_system_message_or_prepends_one() {
     let fake = FakeHttpClient::new(CannedResponse::json(200, success_response_json("stop")));
