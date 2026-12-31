@@ -8,9 +8,9 @@ mod stream;
 use reqwest::RequestBuilder;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use simulacra_types::{ProviderError, ProviderResponse, ProviderStreamSink};
+use simulacra_types::{ProviderError, ProviderResponse};
 
-use crate::native::{Request, Wire, malformed};
+use crate::native::{Events, Request, Wire, malformed};
 
 const PROVIDER: &str = "gemini";
 
@@ -37,7 +37,7 @@ impl Wire for Gemini {
     fn event(
         &mut self,
         event: Value,
-        sink: &dyn ProviderStreamSink,
+        sink: &mut Events<'_>,
     ) -> Result<Option<ProviderResponse>, ProviderError> {
         self.0.event(event, sink)
     }

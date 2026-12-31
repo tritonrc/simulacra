@@ -1,9 +1,15 @@
-use std::time::Duration;
+use std::time::Instant;
 
 use opentelemetry::KeyValue;
 use tracing::{Span, field::Empty};
 
 use crate::{ProviderError, meters::ChatMeters};
+
+#[derive(Default)]
+pub(super) struct Attempt {
+    pub started: Option<Instant>,
+    pub tokens: Option<(u64, u64)>,
+}
 
 pub(super) fn span(provider: &'static str, model: &str) -> Span {
     tracing::info_span!(
@@ -23,12 +29,8 @@ pub(super) fn span(provider: &'static str, model: &str) -> Span {
     )
 }
 
-pub(super) fn record(
-    provider: &'static str,
-    model: &str,
-    duration: Option<Duration>,
-    result: &super::Reply,
-) {
+pub(super) fn record(provider: &'static str, model: &str, attempt: Attempt, result: &super::Reply) {
+    let duration = attempt.started.map(|start| start.elapsed());
     let mut attrs = vec![
         KeyValue::new("gen_ai.operation.name", "chat"),
         KeyValue::new("gen_ai.request.model", model.to_owned()),
@@ -59,11 +61,19 @@ pub(super) fn record(
     meters
         .duration_histogram
         .record(duration.as_secs_f64() * 1000.0, &attrs);
-    let Ok(reply) = result else { return };
-    let usage = &reply.token_usage;
+    let Some((input, output)) = attempt.tokens else {
+        return;
+    };
     let span = Span::current();
-    span.record("gen_ai.usage.input_tokens", usage.input_tokens);
-    span.record("gen_ai.usage.output_tokens", usage.output_tokens);
+    span.record("gen_ai.usage.input_tokens", input);
+    span.record("gen_ai.usage.output_tokens", output);
+    for (kind, tokens) in [("input", input), ("output", output)] {
+        attrs.push(KeyValue::new("gen_ai.token.type", kind));
+        meters.token_usage_histogram.record(tokens, &attrs);
+        attrs.pop();
+    }
+
+    let Ok(reply) = result else { return };
     span.record("gen_ai.response.model", reply.model.as_str());
     if let Ok(reasons) = serde_json::to_string(&[reply.finish_reason.as_raw()]) {
         span.record("gen_ai.response.finish_reasons", reasons.as_str());
@@ -72,8 +82,8 @@ pub(super) fn record(
         span.record("gen_ai.response.id", id.as_str());
     }
     tracing::info!(
-        gen_ai.usage.input_tokens = usage.input_tokens,
-        gen_ai.usage.output_tokens = usage.output_tokens,
+        gen_ai.usage.input_tokens = input,
+        gen_ai.usage.output_tokens = output,
         gen_ai.client.operation.duration = duration.as_secs_f64(),
         "token usage"
     );
@@ -85,13 +95,5 @@ pub(super) fn record(
             "tool call"
         );
     }
-    for (kind, tokens) in [
-        ("input", usage.input_tokens),
-        ("output", usage.output_tokens),
-    ] {
-        attrs.push(KeyValue::new("gen_ai.token.type", kind));
-        meters.token_usage_histogram.record(tokens, &attrs);
-        attrs.pop();
-    }
-    meters.record_cache_usage(usage, model, provider);
+    meters.record_cache_usage(&reply.token_usage, model, provider);
 }

@@ -33,7 +33,7 @@ pub(super) fn request(req: Request<'_>) -> Result<Value, ProviderError> {
             .iter()
             .map(|tool| {
                 json!({
-                    "type":"function", "name":tool.name, "description":tool.description,
+                    "type":"function", "name":req.names.wire(&tool.name), "description":tool.description,
                     "parameters":tool.input_schema, "strict":false
                 })
             })

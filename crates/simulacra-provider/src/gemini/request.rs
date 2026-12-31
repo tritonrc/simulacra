@@ -37,7 +37,7 @@ pub(super) fn encode(req: Request<'_>) -> Result<Value, ProviderError> {
                 .iter()
                 .map(|tool| {
                     json!({
-                        "type": "function", "name": tool.name,
+                        "type": "function", "name": req.names.wire(&tool.name),
                         "description": tool.description, "parameters": tool.input_schema
                     })
                 })

@@ -14,8 +14,11 @@ use crate::{
 };
 
 pub(crate) mod history;
+mod names;
 mod sse;
 mod telemetry;
+
+pub(crate) use names::{Events, ToolNames};
 
 type Reply = Result<ProviderResponse, ProviderError>;
 type Pending<'a> = Pin<Box<dyn Future<Output = Reply> + Send + 'a>>;
@@ -35,7 +38,7 @@ pub(crate) trait Wire: Default + Send + Sync + 'static {
     fn event(
         &mut self,
         event: Value,
-        sink: &dyn ProviderStreamSink,
+        sink: &mut Events<'_>,
     ) -> Result<Option<ProviderResponse>, ProviderError>;
 }
 
@@ -45,6 +48,7 @@ pub(crate) struct Request<'a> {
     pub hint: Option<&'a str>,
     pub tools: &'a [ToolDefinition],
     pub forced: Option<&'a str>,
+    pub names: &'a ToolNames,
     pub max_output_tokens: Option<u64>,
 }
 
@@ -85,12 +89,11 @@ impl<W: Wire> Native<W> {
         let provider = self.profile.provider_name;
         let span = telemetry::span(provider, &self.model);
         let call = async move {
-            let mut started = None;
+            let mut attempt = telemetry::Attempt::default();
             let result = self
-                .send(messages, tools, budget, forced, sink, &mut started)
+                .send(messages, tools, budget, forced, sink, &mut attempt)
                 .await;
-            let duration = started.map(|start| start.elapsed());
-            telemetry::record(provider, &self.model, duration, &result);
+            telemetry::record(provider, &self.model, attempt, &result);
             result
         };
         Box::pin(call.instrument(span))
@@ -103,7 +106,7 @@ impl<W: Wire> Native<W> {
         budget: &ResourceBudget,
         forced: Option<&str>,
         sink: Option<&dyn ProviderStreamSink>,
-        started: &mut Option<Instant>,
+        attempt: &mut telemetry::Attempt,
     ) -> Reply {
         budget.check_budget()?;
         let max_output_tokens = (budget.max_tokens != 0).then(|| {
@@ -129,14 +132,18 @@ impl<W: Wire> Native<W> {
         if let Some(port) = url.port_or_known_default() {
             span.record("server.port", port);
         }
+        let names = ToolNames::new(messages, tools, forced)?;
         let body = {
             let (history, hint) = request_hints::split(messages);
+            let mut messages = normalize_tool_pairs(&history);
+            names.encode_history(&mut messages);
             let req = Request {
                 model: &self.model,
-                messages: &normalize_tool_pairs(&history),
+                messages: &messages,
                 hint,
                 tools,
-                forced,
+                forced: forced.map(|name| names.wire(name)),
+                names: &names,
                 max_output_tokens,
             };
             let model = req.model;
@@ -155,19 +162,28 @@ impl<W: Wire> Native<W> {
             .build()
             .map_err(send_error)?;
         // Local rejections still have a chat span, but no HTTP latency.
-        *started = Some(Instant::now());
+        attempt.started = Some(Instant::now());
         let response = self.client.execute(request).await.map_err(send_error)?;
         if !response.status().is_success() {
             return Err(http_error(&response));
         }
-        if let Some(sink) = sink {
-            return sse::read::<W>(response, sink).await;
-        }
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(transport::read_error("response body"))?;
-        W::decode(serde_json::from_slice(&bytes).map_err(|_| malformed())?)
+        let mut reply = if let Some(sink) = sink {
+            sse::read::<W>(response, names.events(sink)).await?
+        } else {
+            let bytes = response
+                .bytes()
+                .await
+                .map_err(transport::read_error("response body"))?;
+            W::decode(serde_json::from_slice(&bytes).map_err(|_| malformed())?)?
+        };
+        // The terminal decoder validated usage even if the tool choice is
+        // rejected. Only these counts may survive a rejected reply.
+        attempt.tokens = Some((
+            reply.token_usage.input_tokens,
+            reply.token_usage.output_tokens,
+        ));
+        names.restore(&mut reply.message)?;
+        Ok(reply)
     }
 }
 
