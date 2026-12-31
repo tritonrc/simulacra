@@ -1,13 +1,13 @@
-//! OTel meter instruments for the OpenAI provider.
+//! OTel meter instruments for chat providers.
 
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::Histogram;
 use simulacra_types::TokenUsage;
 
-/// Lazily-initialized OTel meter instruments for the OpenAI provider.
+/// Lazily-initialized OTel meter instruments for chat providers.
 /// Created on first use so they pick up the global MeterProvider
 /// (which may not be set at construction time).
-pub(super) struct OpenAiMeters {
+pub(super) struct ChatMeters {
     pub(super) duration_histogram: Histogram<f64>,
     pub(super) token_usage_histogram: Histogram<u64>,
     cache_read_histogram: Histogram<u64>,
@@ -15,13 +15,13 @@ pub(super) struct OpenAiMeters {
     cache_hit_ratio_histogram: Histogram<f64>,
 }
 
-impl OpenAiMeters {
+impl ChatMeters {
     pub(super) fn get() -> &'static Self {
         use std::sync::OnceLock;
-        static METERS: OnceLock<OpenAiMeters> = OnceLock::new();
+        static METERS: OnceLock<ChatMeters> = OnceLock::new();
         METERS.get_or_init(|| {
             let meter = opentelemetry::global::meter("simulacra-provider");
-            OpenAiMeters {
+            ChatMeters {
                 duration_histogram: meter
                     .f64_histogram("gen_ai.client.operation.duration")
                     .with_unit("ms")
@@ -51,9 +51,14 @@ impl OpenAiMeters {
         })
     }
 
-    pub(super) fn record_cache_usage(&self, usage: &TokenUsage, model: &str) {
+    pub(super) fn record_cache_usage(
+        &self,
+        usage: &TokenUsage,
+        model: &str,
+        provider: &'static str,
+    ) {
         let attrs = &[
-            KeyValue::new("gen_ai.provider.name", "openai"),
+            KeyValue::new("gen_ai.provider.name", provider),
             KeyValue::new("gen_ai.request.model", model.to_owned()),
         ];
         self.cache_read_histogram

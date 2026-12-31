@@ -27,6 +27,8 @@ enum Backend {
     #[cfg(feature = "anthropic")]
     Anthropic { base_url: Option<String> },
     #[cfg(feature = "openai")]
+    Responses { base_url: Option<String> },
+    #[cfg(feature = "openai")]
     Gateway {
         base_url: String,
         context_token_limit: Option<u64>,
@@ -39,6 +41,8 @@ impl Backend {
         match name {
             #[cfg(feature = "anthropic")]
             "anthropic" => Ok(Self::Anthropic { base_url: None }),
+            #[cfg(feature = "openai")]
+            "openai" => Ok(Self::Responses { base_url: None }),
             _ => Err(ModelError::UnsupportedProvider),
         }
     }
@@ -89,6 +93,8 @@ impl ModelRef {
             #[cfg(feature = "anthropic")]
             Backend::Anthropic { .. } => "anthropic",
             #[cfg(feature = "openai")]
+            Backend::Responses { .. } => "openai",
+            #[cfg(feature = "openai")]
             Backend::Gateway { .. } => "openai_gateway",
         }
     }
@@ -98,6 +104,8 @@ impl ModelRef {
         match self.backend {
             #[cfg(feature = "anthropic")]
             Backend::Anthropic { .. } => "ANTHROPIC_API_KEY",
+            #[cfg(feature = "openai")]
+            Backend::Responses { .. } => "OPENAI_API_KEY",
             #[cfg(feature = "openai")]
             Backend::Gateway { .. } => "LLM_GATEWAY_API_KEY",
         }
@@ -202,6 +210,8 @@ impl ResolvedModel {
             #[cfg(feature = "anthropic")]
             Backend::Anthropic { base_url } => *base_url = Some(value.to_owned()),
             #[cfg(feature = "openai")]
+            Backend::Responses { base_url } => *base_url = Some(value.to_owned()),
+            #[cfg(feature = "openai")]
             Backend::Gateway { base_url, .. } => *base_url = value.to_owned(),
         }
         Ok(self)
@@ -221,6 +231,13 @@ impl ResolvedModel {
         match self.reference.backend {
             #[cfg(feature = "anthropic")]
             Backend::Anthropic { .. } => crate::anthropic::policy::agent_profile(self.model()),
+            #[cfg(feature = "openai")]
+            Backend::Responses { .. } => ProviderProfile {
+                provider_name: self.provider_name(),
+                context_token_limit: None,
+                image_tokens: None,
+                max_output_tokens: None,
+            },
             #[cfg(feature = "openai")]
             Backend::Gateway {
                 context_token_limit,
@@ -257,6 +274,15 @@ impl ResolvedModel {
                 Box::new(client)
             }
             #[cfg(feature = "openai")]
+            Backend::Responses { ref base_url } => {
+                Box::new(crate::native::Native::<crate::responses::Responses>::new(
+                    &self.key,
+                    self.model(),
+                    base_url.as_deref(),
+                    self.profile(),
+                ))
+            }
+            #[cfg(feature = "openai")]
             Backend::Gateway { ref base_url, .. } => {
                 let config = crate::OpenAiConfig::new(base_url, &self.key, self.model());
                 Box::new(crate::OpenAiProvider::with_config(config).with_profile(self.profile()))
@@ -270,7 +296,7 @@ impl ResolvedModel {
             #[cfg(feature = "anthropic")]
             Backend::Anthropic { .. } => 1,
             #[cfg(feature = "openai")]
-            Backend::Gateway { .. } => 1_024,
+            Backend::Gateway { .. } | Backend::Responses { .. } => 1_024,
         };
         u64::from(requested.max(minimum))
     }
