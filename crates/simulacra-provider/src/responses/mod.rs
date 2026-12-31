@@ -39,6 +39,7 @@ impl Wire for Responses {
     const BASE_URL: &'static str = "https://api.openai.com";
     const PATH: &'static str = "/v1/responses";
     const MIN_OUTPUT_TOKENS: u64 = 16;
+    const MAX_OUTPUT_TOKENS: u64 = 16_384;
 
     fn authenticate(req: reqwest::RequestBuilder, key: &str) -> reqwest::RequestBuilder {
         req.bearer_auth(key)

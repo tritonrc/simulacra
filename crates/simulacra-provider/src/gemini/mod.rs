@@ -20,6 +20,7 @@ pub(crate) struct Gemini(stream::Stream);
 impl Wire for Gemini {
     const BASE_URL: &'static str = "https://generativelanguage.googleapis.com";
     const PATH: &'static str = "/v1/interactions";
+    const MAX_OUTPUT_TOKENS: u64 = 65_536;
 
     fn authenticate(req: RequestBuilder, key: &str) -> RequestBuilder {
         req.header("x-goog-api-key", key)

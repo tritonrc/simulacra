@@ -187,6 +187,67 @@ async fn explicit_model_profiles_and_budget_reach_the_v1_endpoint() {
 }
 
 #[tokio::test]
+async fn request_output_limit_caps_remaining_tokens_without_charging_the_budget() {
+    let payload = interaction(
+        "requires_action",
+        vec![call("a", "lookup", json!({"q":"one"}))],
+    );
+    let buffered = upstream(payload.clone());
+    let streamed = FakeHttpClient::new(stream::canned_turn(payload));
+    let model = resolved(&buffered.base_url());
+    let (agent, side) = (model.agent(), model.side_call());
+    let streaming_agent = resolved(&streamed.base_url()).agent();
+    let messages = [user_message("hi")];
+    let tools = [tool("lookup")];
+    let run_limit = 4_100_000;
+    let ceiling = 65_536;
+
+    for (index, (max_tokens, used_tokens, expected)) in [
+        (0, 100_000, None),
+        (run_limit, run_limit - (ceiling - 1), Some(ceiling - 1)),
+        (run_limit, run_limit - ceiling, Some(ceiling)),
+        (run_limit, 100_000, Some(ceiling)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut budget = fresh_budget();
+        budget.max_tokens = max_tokens;
+        budget.used_tokens = used_tokens;
+        let before = serde_json::to_value(&budget).unwrap();
+
+        let reply = agent.chat(&messages, &tools, &mut budget).await.unwrap();
+        assert_usage(&reply);
+        assert_eq!(serde_json::to_value(&budget).unwrap(), before, "ordinary");
+        let reply = side
+            .chat_forcing_tool(&messages, &tools, &mut budget, "lookup")
+            .await
+            .unwrap();
+        assert_usage(&reply);
+        assert_eq!(serde_json::to_value(&budget).unwrap(), before, "forced");
+        let reply = chat_stream_with_tools(&*streaming_agent, &tools, &mut budget)
+            .await
+            .unwrap();
+        assert_usage(&reply);
+        assert_eq!(serde_json::to_value(&budget).unwrap(), before, "streamed");
+
+        let expected = expected.map(Value::from);
+        for (mode, fake, request_index) in [
+            ("ordinary", &buffered, 2 * index),
+            ("forced side call", &buffered, 2 * index + 1),
+            ("streamed", &streamed, index),
+        ] {
+            let sent = wire(fake, request_index);
+            assert_eq!(
+                sent["generation_config"].get("max_output_tokens"),
+                expected.as_ref(),
+                "{mode} with token budget {max_tokens} and {used_tokens} used"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn buffered_and_streamed_terminal_outcomes_prevent_partial_tool_use() {
     let tools = [tool("lookup"), tool("other")];
     let text = text_step("model_output", "partial");
