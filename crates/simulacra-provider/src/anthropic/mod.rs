@@ -9,6 +9,7 @@ mod mid_system;
 mod output_cap;
 pub(crate) mod policy;
 mod stream_error;
+mod stream_integrity;
 
 pub(crate) const ANTHROPIC_VERSION: &str = "2023-06-01";
 

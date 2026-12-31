@@ -11,6 +11,29 @@ pub(super) fn idle_timeout_client(read_timeout: Duration) -> reqwest::Client {
     crate::transport::provider_http_client(read_timeout)
 }
 
+/// A failed stream has no response metadata. Never log the upstream error
+/// text, tool name or arguments.
+pub(super) fn log_failure(error: &ProviderError, model: &str) {
+    match error {
+        ProviderError::MalformedToolInput { raw_len, .. } => tracing::error!(
+            error_type = "malformed_tool_input",
+            gen_ai.request.model = model,
+            raw_args_len = *raw_len,
+            "tool_use input_json failed to parse; failing the turn"
+        ),
+        _ if error.is_retryable() => tracing::warn!(
+            error_type = "stream_error",
+            gen_ai.request.model = model,
+            "Anthropic stream failed"
+        ),
+        _ => tracing::error!(
+            error_type = "stream_error",
+            gen_ai.request.model = model,
+            "Anthropic stream failed"
+        ),
+    }
+}
+
 /// An `error` event ends the stream without a `message_stop`. Accepting it as
 /// the end of the reply would pass a truncated or empty reply as a success.
 /// The kind is matched as sent; only the text that goes into the error is
