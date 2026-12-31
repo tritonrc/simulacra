@@ -323,6 +323,7 @@ async fn eof_in_band_error_and_malformed_streamed_arguments_cannot_succeed() {
         let error = chat_stream_with_tools(&*agent, &tools, &mut fresh_budget())
             .await
             .unwrap_err();
+        assert!(error.rejected_usage().is_none());
         let rendered = format!("{error:?}");
         assert!(!rendered.contains(KEY) && !rendered.contains("secret-argument"));
         assert_eq!(fake.requests.lock().unwrap().len(), 1);

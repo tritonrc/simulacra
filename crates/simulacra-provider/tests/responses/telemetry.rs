@@ -128,7 +128,8 @@ async fn http_errors_are_typed_scrubbed_logged_and_never_retried_internally() {
     ] {
         let mut canned = CannedResponse::json(
             status,
-            json!({"error":{"message":format!("upstream echoed {KEY} {QUERY} {RAW}")}}),
+            json!({"error":{"message":format!("upstream echoed {KEY} {QUERY} {RAW}")},
+                "usage":{"input_tokens":24,"output_tokens":9}}),
         );
         if status == 429 {
             canned.headers.push(("retry-after".into(), "7".into()));
@@ -329,6 +330,7 @@ async fn observed_error(
     let agent = model_at(&server.base_url()).agent();
     let (result, recorded) = capture(call(mode, &*agent)).await;
     let error = result.unwrap_err();
+    assert!(error.rejected_usage().is_none(), "{mode}: {error_type}");
     assert_private(&format!("{error} {error:?}"));
     assert_error_signals(&recorded, level, error_type);
     let mut durations = recorded.measurements(DURATION);

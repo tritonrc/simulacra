@@ -29,7 +29,9 @@ async fn output_budget_requires_at_least_sixteen_remaining_tokens() {
     assert!(server.requests.lock().unwrap().is_empty());
     assert_eq!(serde_json::to_value(&budget).unwrap(), before);
     for result in rejected {
-        let ProviderError::BudgetExhausted(error) = result.unwrap_err() else {
+        let error = result.unwrap_err();
+        assert!(error.rejected_usage().is_none());
+        let ProviderError::BudgetExhausted(error) = error else {
             panic!("expected budget exhaustion with 15 tokens remaining");
         };
         assert_eq!(error.limit, budget.max_tokens.to_string());
@@ -85,6 +87,7 @@ async fn rejects_malformed_responses_without_echoing_payloads() {
         let error = chat(&*model_at(&server.base_url()).agent())
             .await
             .unwrap_err();
+        assert!(error.rejected_usage().is_none());
         assert_private(&format!("{error} {error:?}"));
         assert_eq!(server.requests.lock().unwrap().len(), 1);
     }
@@ -104,6 +107,7 @@ async fn redirects_never_contact_the_target() {
     let error = chat(&*model_at(&server.base_url()).agent())
         .await
         .unwrap_err();
+    assert!(error.rejected_usage().is_none());
     assert_private(&format!("{error} {error:?}"));
     assert_eq!(server.requests.lock().unwrap().len(), 1);
     assert!(target.requests.lock().unwrap().is_empty());
@@ -120,6 +124,7 @@ async fn a_truncated_http_body_cannot_succeed_with_a_valid_json_prefix() {
     let error = chat(&*model_at(&server.base_url()).agent())
         .await
         .unwrap_err();
+    assert!(error.rejected_usage().is_none());
     assert_private(&format!("{error} {error:?}"));
     assert_eq!(server.requests.lock().unwrap().len(), 1);
 }

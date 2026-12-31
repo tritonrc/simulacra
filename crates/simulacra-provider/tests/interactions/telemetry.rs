@@ -122,7 +122,10 @@ async fn buffered_forced_and_streamed_calls_record_final_telemetry() {
     let mut sse = format!("event: interaction.created\ndata: {created}\n\n").into_bytes();
     sse.extend(stream::canned_turn(response).body);
     let streamed = FakeHttpClient::new(CannedResponse::sse(sse));
-    let rejected = FakeHttpClient::new(CannedResponse::json(503, json!({"error":{"message":KEY}})));
+    let rejected = FakeHttpClient::new(CannedResponse::json(
+        503,
+        json!({"error":{"message":KEY},"usage":usage()}),
+    ));
     let reference: ModelRef = format!("gemini/{TELEMETRY_MODEL}").parse().unwrap();
     let model = reference.bind(KEY).unwrap();
 
@@ -165,7 +168,9 @@ async fn buffered_forced_and_streamed_calls_record_final_telemetry() {
         if mode == "error" {
             let logs = recorded.logs();
             assert!(!logs.contains(KEY), "{mode}");
-            assert!(matches!(result, Err(ProviderError::ServerError(_))));
+            let error = result.unwrap_err();
+            assert!(matches!(&error, ProviderError::ServerError(_)));
+            assert!(error.rejected_usage().is_none());
             assert!(
                 logs.contains("error.type") || logs.contains("error_type"),
                 "{logs}"

@@ -18,9 +18,10 @@ use std::{collections::HashSet, sync::Mutex};
 
 use fixture::{Delivery, Native, exchange, fixture};
 use serde_json::{Value, json};
+use simulacra_provider::{ProviderFailure, provider_failure};
 use simulacra_types::{
     Message, ProviderError, ProviderResponse, ProviderStreamEvent, ProviderStreamSink, Role,
-    ToolCallMessage, ToolDefinition,
+    TokenUsage, ToolCallMessage, ToolDefinition,
 };
 use support::{fresh_budget, user_message};
 
@@ -139,21 +140,47 @@ impl Events {
 }
 
 #[track_caller]
+fn assert_native_usage(usage: &TokenUsage, case: &str) {
+    assert_eq!(
+        [
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cache_read_input_tokens,
+            usage.cache_write_input_tokens,
+        ],
+        [5, 3, 2, 0],
+        "{case}: normalized reply usage"
+    );
+}
+
+#[track_caller]
 fn assert_unoffered(reply: Result<ProviderResponse, ProviderError>, private: &[&str], case: &str) {
-    let Err(error @ ProviderError::Other(_)) = reply else {
-        panic!("{case}: expected a terminal native response error");
-    };
+    let error = reply.expect_err(case);
+    assert!(
+        matches!(&error, ProviderError::UnofferedTool { .. }),
+        "{case}: expected the typed unoffered tool error"
+    );
+    assert!(!error.is_retryable(), "{case}");
+    let failure = provider_failure(&error);
+    assert_eq!(failure, ProviderFailure::Other, "{case}");
     let detail = error.to_string();
     let debug = format!("{error:?}");
-    assert!(
-        detail.contains("not offered") && detail.contains("request"),
-        "{case}: expected a diagnostic about the current request's offered set"
+    let safe = failure.to_string();
+    assert_eq!(
+        detail, "other: provider returned a function not offered in this request",
+        "{case}: expected the bounded diagnostic about the request's offered set"
     );
     assert!(
-        private
-            .iter()
-            .all(|&value| !detail.contains(value) && !debug.contains(value)),
+        private.iter().all(|&value| !detail.contains(value)
+            && !debug.contains(value)
+            && !safe.contains(value)),
         "{case}: unoffered call details leaked in the terminal error"
+    );
+    assert_native_usage(
+        error
+            .rejected_usage()
+            .unwrap_or_else(|| panic!("{case}: missing verified usage from the rejected reply")),
+        case,
     );
 }
 
@@ -237,7 +264,9 @@ async fn forced_and_streamed_calls_keep_host_identity_through_replayed_history()
             }
         };
         assert_eq!(forced, wire_name(&first, QUALIFIED));
-        let assistant = reply.unwrap().message;
+        let reply = reply.unwrap();
+        assert_native_usage(&reply.token_usage, model);
+        let assistant = reply.message;
         check_calls(&assistant, &[QUALIFIED], false);
         let portable_history = wire_name(&first, QUALIFIED);
         let mut hydrated: Message =
@@ -299,11 +328,13 @@ async fn forced_and_streamed_calls_keep_host_identity_through_replayed_history()
             };
             assert!(second["input"].as_array().unwrap().contains(&expected));
         }
-        check_calls(&reply.unwrap().message, &[QUALIFIED], true);
+        let reply = reply.unwrap();
+        assert_native_usage(&reply.token_usage, model);
+        check_calls(&reply.message, &[QUALIFIED], true);
         sink.check_calls(&[QUALIFIED]);
 
         let (provider, model) = model.split_once('/').unwrap();
-        telemetry.assert_usage(provider, model, [5, 3, 0], "tool_use");
+        telemetry.assert_usage(provider, model, [5, 3, 2], "tool_use");
         let logs = telemetry.logs();
         assert!(
             logs.lines()

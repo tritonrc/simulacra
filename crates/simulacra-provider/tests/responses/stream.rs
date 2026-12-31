@@ -265,6 +265,7 @@ async fn streaming_requires_a_successful_terminal_event_and_honors_incomplete() 
             assert!(reply.message.tool_calls.is_empty());
         } else {
             let error = result.unwrap_err();
+            assert!(error.rejected_usage().is_none());
             assert_private(&format!("{error} {error:?}"));
         }
         assert_eq!(server.requests.lock().unwrap().len(), 1);

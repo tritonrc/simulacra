@@ -40,9 +40,9 @@ and a transformed name must not grant access to another tool.
   from malformed or unfinished replies.
 
 Like other non-retryable protocol errors, this failure returns no
-ProviderResponse. A host that accounts only successful replies cannot
-include this usage in its own ledger. The provider does not mutate the
-run budget (S076, S077). Operators can see the usage in S007 telemetry.
+ProviderResponse. A host can read the verified counts from the error
+under [S092](S092-rejected-response-usage.md). The provider does not
+mutate the run budget (S076, S077). S007 telemetry includes the usage.
 
 Use the existing S007 call telemetry. This is a reversible part of native
 serialization. Do not emit tool names, arguments or alias tables as new

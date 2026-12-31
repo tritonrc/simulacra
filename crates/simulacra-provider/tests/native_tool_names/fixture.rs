@@ -7,6 +7,11 @@ use tokio::net::TcpListener;
 use super::support::{CannedResponse, read_http_request, write_http_response};
 use super::{call_arguments, call_id, native_telemetry};
 
+pub(super) const RESPONSE_ID: &str = "private-upstream-response-id";
+pub(super) const RESPONSE_MODEL: &str = "private-upstream-model";
+pub(super) const RESPONSE_TEXT: &str = "private-rejected-assistant-text";
+pub(super) const RESPONSE_METADATA: &str = "cHJpdmF0ZS1jb250aW51YXRpb24=";
+
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
 pub(super) enum Native {
@@ -31,11 +36,17 @@ impl Native {
 
     pub(super) fn reply_with_malformed_arguments(
         self,
-        name: &str,
+        names: &[&str],
         delivery: Delivery,
     ) -> CannedResponse {
         // The payload stays valid JSON with valid usage, but a call needs an argument object.
-        self.reply_with_arguments(&[name], delivery, |_| json!(["invalid"]))
+        self.reply_with_arguments(names, delivery, |index| {
+            if index + 1 == names.len() {
+                json!(["invalid"])
+            } else {
+                call_arguments(index)
+            }
+        })
     }
 
     fn reply_with_arguments(
@@ -67,6 +78,10 @@ impl Native {
                     }
                     item["arguments"] = json!(raw);
                     item["status"] = json!("completed");
+                    if matches!(delivery, Delivery::StreamEof) {
+                        events.push(json!({"type":"response.output_item.done",
+                            "output_index":index,"item":item}));
+                    }
                     calls.push(item);
                 }
                 Self::Interactions => {
@@ -82,11 +97,36 @@ impl Native {
             }
         }
         let body = match self {
-            Self::Responses => json!({"id":"resp-1","model":"gpt-5","status":"completed",
-                "output":calls,"usage":{"input_tokens":5,"output_tokens":3}}),
+            Self::Responses => {
+                if !streamed {
+                    calls.splice(
+                        0..0,
+                        [
+                            json!({"type":"reasoning","encrypted_content":RESPONSE_METADATA}),
+                            json!({"type":"message","role":"assistant",
+                            "content":[{"type":"output_text","text":RESPONSE_TEXT}]}),
+                        ],
+                    );
+                }
+                json!({"id":RESPONSE_ID,"model":RESPONSE_MODEL,"status":"completed",
+                    "output":calls,"usage":{"input_tokens":5,"output_tokens":3,
+                        "input_tokens_details":{"cached_tokens":2},
+                        "output_tokens_details":{"reasoning_tokens":1}}})
+            }
             Self::Interactions => {
-                let mut body = json!({"id":"interaction-1","model":"gemini-2.5-flash",
-                    "status":"requires_action","usage":{"total_input_tokens":5,"total_output_tokens":3}});
+                if !streamed {
+                    calls.splice(
+                        0..0,
+                        [
+                            json!({"type":"thought","signature":RESPONSE_METADATA}),
+                            json!({"type":"model_output",
+                            "content":[{"type":"text","text":RESPONSE_TEXT}]}),
+                        ],
+                    );
+                }
+                let mut body = json!({"id":RESPONSE_ID,"model":RESPONSE_MODEL,
+                    "status":"requires_action","usage":{"total_input_tokens":5,"total_output_tokens":1,
+                        "total_thought_tokens":2,"total_cached_tokens":2}});
                 if !matches!(delivery, Delivery::StreamWithoutSteps) {
                     body["steps"] = json!(calls);
                 }
@@ -96,10 +136,26 @@ impl Native {
         if !streamed {
             return CannedResponse::json(200, body);
         }
-        events.push(match self {
-            Self::Responses => json!({"type":"response.completed","response":body}),
-            Self::Interactions => json!({"event_type":"interaction.completed","interaction":body}),
-        });
+        if matches!(delivery, Delivery::StreamEof) {
+            match self {
+                // Supply a synthetic usage snapshot on the nonterminal response.
+                Self::Responses => events.insert(
+                    0,
+                    json!({"type":"response.in_progress",
+                    "response":{"id":RESPONSE_ID,"model":RESPONSE_MODEL,"status":"in_progress",
+                        "output":[],"usage":body["usage"]}}),
+                ),
+                // A step can report running totals before the interaction completes.
+                Self::Interactions => events.last_mut().unwrap()["usage"] = body["usage"].clone(),
+            }
+        } else {
+            events.push(match self {
+                Self::Responses => json!({"type":"response.completed","response":body}),
+                Self::Interactions => {
+                    json!({"event_type":"interaction.completed","interaction":body})
+                }
+            });
+        }
         let frames: String = events
             .iter()
             .map(|event| format!("data: {event}\n\n"))
@@ -108,11 +164,12 @@ impl Native {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) enum Delivery {
     Buffered,
     Stream,
     StreamWithoutSteps,
+    StreamEof,
 }
 
 impl Delivery {
