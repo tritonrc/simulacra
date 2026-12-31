@@ -97,10 +97,11 @@ pub(super) async fn run_task_with_retries(
     config: SpawnConfig,
     first_future: BoxTaskFuture,
     retry_counts: Arc<Mutex<HashMap<AgentId, usize>>>,
-) -> SpawnResult {
+) -> (SpawnResult, ChildAttempt) {
     let agent_id = config.agent_id.clone();
     let restart_strategy = config.restart_strategy.clone();
     let mut result = first_future.await;
+    let mut attempt = ChildAttempt::Initial;
 
     while let Err(err) = &result {
         if !should_retry(
@@ -112,10 +113,11 @@ pub(super) async fn run_task_with_retries(
             break;
         }
         let token = CancellationToken::new(Duration::from_secs(5));
+        attempt = ChildAttempt::Retry;
         result = factory.create_task(config.clone(), token).await;
     }
 
-    result
+    (result, attempt)
 }
 
 enum RetryReason<'a> {

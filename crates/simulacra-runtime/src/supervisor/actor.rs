@@ -152,7 +152,7 @@ impl AgentSupervisor {
         );
 
         let child_lifecycle = async move {
-            let result = run_task_with_retries(
+            let (result, attempt) = run_task_with_retries(
                 Arc::clone(&factory),
                 config.clone(),
                 task_future,
@@ -165,6 +165,7 @@ impl AgentSupervisor {
                 &budget_reservations,
                 &result_context.agent_id,
                 &result,
+                attempt,
             );
             let result =
                 AgentSupervisor::process_child_result_after_settlement(result, &result_context);
