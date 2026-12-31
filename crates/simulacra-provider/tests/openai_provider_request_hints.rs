@@ -1,6 +1,8 @@
 //! The current request hint ends an OpenAI-compatible request; earlier ones
 //! are left out.
 
+#![cfg(feature = "openai")]
+
 mod support;
 
 use serde_json::{Value, json};

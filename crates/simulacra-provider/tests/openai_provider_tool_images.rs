@@ -1,6 +1,8 @@
 //! Images returned by tools reach an OpenAI-compatible gateway as one
 //! `user` message after the tool messages of that turn.
 
+#![cfg(feature = "openai")]
+
 mod support;
 
 use simulacra_provider::{OpenAiConfig, OpenAiProvider, Provider};

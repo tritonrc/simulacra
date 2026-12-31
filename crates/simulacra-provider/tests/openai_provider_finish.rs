@@ -1,6 +1,8 @@
 //! Finish-reason mapping and malformed tool-call arguments end to end.
 //! Unit coverage of the table lives in `src/openai/finish.rs`.
 
+#![cfg(feature = "openai")]
+
 mod support;
 
 use serde_json::json;

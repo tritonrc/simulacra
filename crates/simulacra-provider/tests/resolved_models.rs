@@ -1,105 +1,135 @@
 mod support;
 
-use std::fmt::{Debug, Display};
 use std::future::Future;
 use std::pin::Pin;
 #[cfg(feature = "anthropic")]
 use std::sync::Mutex;
 
+#[cfg(any(feature = "anthropic", feature = "openai"))]
 use serde_json::{Value, json};
 #[cfg(feature = "anthropic")]
 use simulacra_provider::cache_breakpoint_before;
-use simulacra_provider::{ModelRef, Provider, ProviderError, ResolvedModel};
+#[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
+use simulacra_provider::{ModelRef, ResolvedModel};
+use simulacra_provider::{Provider, ProviderError};
+#[cfg(any(feature = "anthropic", feature = "openai"))]
+use simulacra_types::Role;
 #[cfg(feature = "anthropic")]
 use simulacra_types::{FinishReason, ProviderStreamEvent, ProviderStreamSink};
-use simulacra_types::{Message, ProviderResponse, ResourceBudget, Role, ToolDefinition};
+use simulacra_types::{Message, ProviderResponse, ResourceBudget, ToolDefinition};
+use support::fresh_budget;
 #[cfg(feature = "openai")]
 use support::success_response_json;
-use support::{CannedResponse, FakeHttpClient, fresh_budget, user_message};
+#[cfg(any(feature = "anthropic", feature = "openai"))]
+use support::{CannedResponse, FakeHttpClient, user_message};
 
+#[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
 const KEY: &str = "s075-fixture-key";
+#[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
 const QUERY: &str = "s075-private-query";
-const INVALID_PROVIDER: &str = "s075-private-provider";
-const HISTORY_BETA: &str = "thinking-binding-controls-2026-08-01";
+#[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
+const DIRECT_PROVIDERS: &[(&str, &str)] = &[
+    #[cfg(feature = "anthropic")]
+    ("anthropic", "ANTHROPIC_API_KEY"),
+    #[cfg(feature = "openai")]
+    ("openai", "OPENAI_API_KEY"),
+    #[cfg(feature = "gemini")]
+    ("gemini", "GEMINI_API_KEY"),
+];
 
+#[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
 #[test]
 fn model_ref_parses_only_explicit_provider_and_safe_model_ids() {
-    let reference: ModelRef = "anthropic/Claude_5.6:release-1".parse().unwrap();
-    assert_eq!(reference.provider_name(), "anthropic");
-    assert_eq!(reference.model(), "Claude_5.6:release-1");
-    assert_eq!(reference.credential_key(), "ANTHROPIC_API_KEY");
-
-    for input in ["", "anthropic", "anthropic/", "anthropic/ ", "/model"] {
-        assert!(input.parse::<ModelRef>().is_err(), "{input:?}");
-    }
+    const INVALID_PROVIDER: &str = "s075-private-provider";
     let input = format!("{INVALID_PROVIDER}/claude-s075");
     let error = input.parse::<ModelRef>().unwrap_err();
     assert_private(error, &[INVALID_PROVIDER, "claude-s075"]);
-    for input in [
-        "claude-s075",
-        "unsupported/claude-s075",
-        " anthropic/claude-s075",
-        "anthropic/claude-s075 ",
-        "anthropic/claude-s075\n",
-        "anthropic/claude-s075é",
-        "anthropic/vendor/claude-s075",
-        "anthropic/https://claude-s075.example/id",
-        "https://claude-s075.example/id",
-        "anthropic/model?token=claude-s075",
-    ] {
-        let error = input
-            .parse::<ModelRef>()
-            .expect_err("invalid model reference");
-        assert_private(error, &["claude-s075"]);
+
+    for &(provider, credential) in DIRECT_PROVIDERS {
+        let reference: ModelRef = format!("{provider}/Claude_5.6:release-1").parse().unwrap();
+        assert_eq!(reference.provider_name(), provider);
+        assert_eq!(reference.model(), "Claude_5.6:release-1");
+        assert_eq!(reference.credential_key(), credential);
+
+        for input in [
+            "",
+            provider,
+            &format!("{provider}/"),
+            &format!("{provider}/ "),
+            "/model",
+        ] {
+            assert!(input.parse::<ModelRef>().is_err(), "{input:?}");
+        }
+        for input in [
+            "claude-s075",
+            "unsupported/claude-s075",
+            &format!(" {provider}/claude-s075"),
+            &format!("{provider}/claude-s075 "),
+            &format!("{provider}/claude-s075\n"),
+            &format!("{provider}/claude-s075é"),
+            &format!("{provider}/vendor/claude-s075"),
+            &format!("{provider}/https://claude-s075.example/id"),
+            "https://claude-s075.example/id",
+            &format!("{provider}/model?token=claude-s075"),
+        ] {
+            let error = input
+                .parse::<ModelRef>()
+                .expect_err("invalid model reference");
+            assert_private(error, &["claude-s075"]);
+        }
     }
 }
 
+#[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
 #[test]
 fn binding_and_legacy_constructors_validate_and_keep_secrets_private() {
-    let reference: ModelRef = "anthropic/claude-sonnet-5".parse().unwrap();
-    assert!(reference.bind(" \t").is_err());
     let suffix = "s075-private-key-tail";
-    for control in ["\r", "\n", "\r\n", "\t", "\0", "\u{7f}"] {
-        let key = format!(" \t{KEY}{control}{suffix} \t");
-        let error = reference
-            .bind(&key)
-            .err()
-            .unwrap_or_else(|| panic!("binder accepted embedded {control:?}"));
-        assert_private(error, &[KEY, suffix]);
-    }
-    let bound = reference.bind(KEY).unwrap().clone();
-    assert_eq!(bound.model(), reference.model());
-
     let url = format!("https://gateway.example/v1?token={QUERY}");
-    let anthropic = ResolvedModel::anthropic("anthropic/claude-haiku-4-5[1m]", KEY).unwrap();
-    assert_eq!(anthropic.model(), "anthropic/claude-haiku-4-5[1m]");
-    assert_eq!(anthropic.provider_name(), "anthropic");
+    let mut models = Vec::new();
+    for &(provider, _) in DIRECT_PROVIDERS {
+        let reference: ModelRef = format!("{provider}/claude-sonnet-5").parse().unwrap();
+        assert!(reference.bind(" \t").is_err());
+        for control in ["\r", "\n", "\r\n", "\t", "\0", "\u{7f}"] {
+            let key = format!(" \t{KEY}{control}{suffix} \t");
+            let error = reference
+                .bind(&key)
+                .err()
+                .unwrap_or_else(|| panic!("binder accepted embedded {control:?}"));
+            assert_private(error, &[KEY, suffix]);
+        }
+        let bound = reference.bind(KEY).unwrap().clone();
+        assert_eq!(bound.model(), reference.model());
+        models.push(bound.clone().with_base_url(&url).unwrap());
+        models.push(bound);
+    }
+
+    #[cfg(any(feature = "anthropic", feature = "openai"))]
+    let key_with_nul = format!("{KEY}\0{suffix}");
+    #[cfg(feature = "anthropic")]
+    {
+        let anthropic = ResolvedModel::anthropic("anthropic/claude-haiku-4-5[1m]", KEY).unwrap();
+        assert_eq!(anthropic.model(), "anthropic/claude-haiku-4-5[1m]");
+        assert_eq!(anthropic.provider_name(), "anthropic");
+        models.push(anthropic.with_base_url(&url).unwrap());
+        assert_private(ResolvedModel::anthropic(" ", KEY).unwrap_err(), &[KEY]);
+        assert!(ResolvedModel::anthropic("model", " ").is_err());
+        assert_private(
+            ResolvedModel::anthropic("model", &key_with_nul).unwrap_err(),
+            &[KEY, suffix],
+        );
+    }
     #[cfg(feature = "openai")]
-    let gateway = {
+    {
         let gateway = ResolvedModel::gateway("vendor/model", KEY, &url, None, None).unwrap();
         assert_eq!(gateway.model(), "vendor/model");
         assert_eq!(gateway.provider_name(), "openai_gateway");
-        gateway
-    };
-    let anthropic = anthropic.with_base_url(&url).unwrap();
-    let models = [
-        &anthropic,
-        &bound,
-        #[cfg(feature = "openai")]
-        &gateway,
-    ];
-    for model in models {
+        models.push(gateway);
+    }
+    for model in &models {
         let debug = format!("{model:?}");
         assert!(!debug.contains(KEY) && !debug.contains(QUERY));
     }
 
-    assert_private(ResolvedModel::anthropic(" ", KEY).unwrap_err(), &[KEY]);
-    assert!(ResolvedModel::anthropic("model", " ").is_err());
-    let key_with_nul = format!("{KEY}\0{suffix}");
-    assert_private(
-        ResolvedModel::anthropic("model", &key_with_nul).unwrap_err(),
-        &[KEY, suffix],
-    );
     #[cfg(feature = "openai")]
     for (model, key, context, image) in [
         (" ", KEY, None, None),
@@ -128,12 +158,14 @@ fn binding_and_legacy_constructors_validate_and_keep_secrets_private() {
         {
             let error = ResolvedModel::gateway("vendor/model", KEY, url, None, None).unwrap_err();
             assert_private(error, &secrets);
-            assert_private(gateway.clone().with_base_url(url).unwrap_err(), &secrets);
         }
-        assert_private(anthropic.clone().with_base_url(url).unwrap_err(), &secrets);
+        for model in &models {
+            assert_private(model.clone().with_base_url(url).unwrap_err(), &secrets);
+        }
     }
 }
 
+#[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
 #[test]
 fn factory_exposes_matching_profiles_fresh_clients_and_side_call_limits() {
     #[cfg(feature = "openai")]
@@ -166,15 +198,34 @@ fn factory_exposes_matching_profiles_fresh_clients_and_side_call_limits() {
         assert_fresh_clients(&model);
     }
 
-    let model = ResolvedModel::anthropic("claude-sonnet-5", KEY).unwrap();
-    let side = model.side_call().profile().unwrap();
-    assert_eq!(side.provider_name, "anthropic");
-    assert_eq!(side.max_output_tokens, Some(8192));
-    assert_eq!(model.side_call_limit(0), 1_u64);
-    assert_eq!(model.side_call_limit(2048), 2048_u64);
-    assert_fresh_clients(&model);
+    #[cfg(feature = "anthropic")]
+    {
+        let model = ResolvedModel::anthropic("claude-sonnet-5", KEY).unwrap();
+        let side = model.side_call().profile().unwrap();
+        assert_eq!(side.provider_name, "anthropic");
+        assert_eq!(side.max_output_tokens, Some(8192));
+        assert_eq!(model.side_call_limit(0), 1_u64);
+        assert_eq!(model.side_call_limit(2048), 2048_u64);
+        assert_fresh_clients(&model);
+    }
+    #[cfg(any(feature = "openai", feature = "gemini"))]
+    for (provider, route) in [
+        #[cfg(feature = "openai")]
+        ("openai", "openai/gpt-5"),
+        #[cfg(feature = "gemini")]
+        ("gemini", "gemini/gemini-3"),
+    ] {
+        let model = route.parse::<ModelRef>().unwrap().bind(KEY).unwrap();
+        let side = model.side_call().profile().unwrap();
+        assert_eq!(side.provider_name, provider);
+        assert_eq!(side.max_output_tokens, None);
+        assert_eq!(model.side_call_limit(0), 1024_u64);
+        assert_eq!(model.side_call_limit(2048), 2048_u64);
+        assert_fresh_clients(&model);
+    }
 }
 
+#[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
 fn assert_fresh_clients(model: &ResolvedModel) {
     let (agent, second_agent) = (model.agent(), model.agent());
     let (side, second_side) = (model.side_call(), model.side_call());
@@ -183,8 +234,10 @@ fn assert_fresh_clients(model: &ResolvedModel) {
     assert!(agent.as_streaming().is_some());
 }
 
+#[cfg(feature = "anthropic")]
 #[tokio::test(flavor = "current_thread")]
 async fn anthropic_agent_policy_reaches_the_wire_for_each_model_family() {
+    const HISTORY_BETA: &str = "thinking-binding-controls-2026-08-01";
     let fake = anthropic_upstream();
     let messages = [user_message("hi")];
     let cases = [
@@ -444,10 +497,12 @@ async fn streaming_agent_still_accepts_a_buffered_anthropic_reply() {
     assert_eq!(reply.finish_reason, FinishReason::EndTurn);
 }
 
+#[cfg(feature = "anthropic")]
 fn anthropic_upstream() -> FakeHttpClient {
     FakeHttpClient::new(anthropic_json_reply())
 }
 
+#[cfg(feature = "anthropic")]
 fn anthropic_json_reply() -> CannedResponse {
     CannedResponse::json(
         200,
@@ -585,7 +640,8 @@ async fn external_provider_defaults_to_no_profile_and_explicitly_unsupported_for
     assert!(message.contains("unsupported") || message.contains("not supported"));
 }
 
-fn assert_private(error: impl Display + Debug, secrets: &[&str]) {
+#[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
+fn assert_private(error: impl std::fmt::Display + std::fmt::Debug, secrets: &[&str]) {
     for (rendering, text) in [
         ("Display", error.to_string()),
         ("Debug", format!("{error:?}")),
@@ -608,6 +664,7 @@ async fn force(
         .await
 }
 
+#[cfg(any(feature = "anthropic", feature = "openai"))]
 fn request_bodies<const N: usize>(
     fake: &FakeHttpClient,
     path: &str,

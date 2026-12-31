@@ -1,5 +1,6 @@
 // crates/simulacra-provider/tests/s007_openai_red.rs
 
+#![cfg(feature = "openai")]
 #![allow(clippy::type_complexity, clippy::await_holding_lock)]
 
 use rust_decimal::Decimal;

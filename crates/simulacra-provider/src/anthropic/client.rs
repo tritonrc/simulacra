@@ -3224,20 +3224,15 @@ mod tests {
 
     /// S007: Multiple provider backends can be selected by configuration.
     ///
-    /// Verifies that both AnthropicProvider and OpenAiProvider can be
+    /// Verifies that AnthropicProvider and, when enabled, OpenAiProvider can be
     /// constructed and used behind `Box<dyn Provider>`, proving the crate
     /// exposes multiple backends for configuration-driven selection.
     #[tokio::test]
     async fn crate_exposes_multiple_backends_for_configuration_selection() {
-        use crate::OpenAiProvider;
-
-        // Construct both providers — if either type is missing or not
-        // exported, this test fails to compile.
         let anthropic: Box<dyn Provider> = Box::new(AnthropicProvider::new(
             "test-anthropic-key",
             "claude-sonnet-4-20250514",
         ));
-        let openai: Box<dyn Provider> = Box::new(OpenAiProvider::new("test-openai-key", "gpt-4o"));
 
         // Exercise each provider with an exhausted budget to confirm the
         // trait method dispatches correctly (budget check happens before
@@ -3260,15 +3255,20 @@ mod tests {
             "Anthropic backend should return BudgetExhausted, got: {err_a:?}"
         );
 
-        let mut budget_o = exhausted_budget();
-        let err_o = openai
-            .chat(&messages, &[], &mut budget_o)
-            .await
-            .expect_err("OpenAI provider should reject exhausted budget");
-        assert!(
-            matches!(err_o, ProviderError::BudgetExhausted(_)),
-            "OpenAI backend should return BudgetExhausted, got: {err_o:?}"
-        );
+        #[cfg(feature = "openai")]
+        {
+            let openai: Box<dyn Provider> =
+                Box::new(crate::OpenAiProvider::new("test-openai-key", "gpt-4o"));
+            let mut budget_o = exhausted_budget();
+            let err_o = openai
+                .chat(&messages, &[], &mut budget_o)
+                .await
+                .expect_err("OpenAI provider should reject exhausted budget");
+            assert!(
+                matches!(err_o, ProviderError::BudgetExhausted(_)),
+                "OpenAI backend should return BudgetExhausted, got: {err_o:?}"
+            );
+        }
     }
 
     // ── S010: OTel GenAI Semantic Convention Tests ────────────────
