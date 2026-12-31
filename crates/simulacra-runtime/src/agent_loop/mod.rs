@@ -108,6 +108,7 @@ pub struct AgentLoop {
     /// Runtime-owned cancellation token shared with supervisors or interactive
     /// sessions.
     cancellation: Option<crate::CancellationToken>,
+    fail_on_output_cutoff: bool,
     /// Optional queue for parent steering messages delivered to live child agents.
     input_queue: Option<AgentInputQueue>,
     /// Optional human-in-the-loop channels for server-launched resumable waits.

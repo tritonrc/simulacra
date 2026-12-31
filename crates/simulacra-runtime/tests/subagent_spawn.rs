@@ -25,6 +25,8 @@ include!("subagent_spawn/child_environment_provider.rs");
 include!("subagent_spawn/child_environment_skills.rs");
 include!("subagent_spawn/child_proc_files.rs");
 
+#[path = "subagent_spawn/output_cutoff.rs"]
+mod output_cutoff;
 #[path = "support/s066.rs"]
 mod s066;
 include!("subagent_spawn/synchronous_spawn_hook.rs");

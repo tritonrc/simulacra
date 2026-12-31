@@ -37,6 +37,7 @@ impl AgentLoop {
             journal_write_failures: AtomicU32::new(0),
             vfs: None,
             cancellation: None,
+            fail_on_output_cutoff: false,
             input_queue: None,
             hitl: None,
             spawn_hook_journal_frontier,
@@ -79,6 +80,7 @@ impl AgentLoop {
             journal_write_failures: AtomicU32::new(0),
             vfs: None,
             cancellation: None,
+            fail_on_output_cutoff: false,
             input_queue: None,
             hitl: None,
             spawn_hook_journal_frontier,
@@ -198,6 +200,12 @@ impl AgentLoop {
     /// Attach the runtime cancellation token observed by provider/tool dispatch.
     pub fn set_cancellation_token(&mut self, cancellation: crate::CancellationToken) {
         self.cancellation = Some(cancellation);
+    }
+
+    /// Have [`Self::run`] report a terminal output cutoff as [`ExitReason::Error`].
+    /// Defaults to false. Single turns always retain the provider's finish reason.
+    pub fn set_fail_on_output_cutoff(&mut self, enabled: bool) {
+        self.fail_on_output_cutoff = enabled;
     }
 
     /// Attach a child steering input queue observed between model turns.
