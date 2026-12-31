@@ -855,6 +855,49 @@ impl HttpStreamSink for AnthropicStreamEmitter<'_> {
     }
 }
 
+fn check_http_status(response: &HttpResponse, api_key: &str) -> Result<(), ProviderError> {
+    let status = response.status;
+    if status == 200 {
+        return Ok(());
+    }
+
+    if status == 429 {
+        let retry_after_ms = response
+            .headers
+            .get("retry-after")
+            .and_then(|v| v.parse::<u64>().ok())
+            .map(|secs| secs.saturating_mul(1000));
+        tracing::warn!(
+            error_type = "rate_limit",
+            status,
+            "provider error: rate limited"
+        );
+        return Err(ProviderError::RateLimit { retry_after_ms });
+    }
+
+    // Upstream text can echo prompt data even after credential scrubbing.
+    // Keep it in the returned diagnostic only.
+    let message = serde_json::from_slice::<api_types::ApiErrorResponse>(&response.body)
+        .map(|e| e.error.message)
+        .unwrap_or_else(|_| String::from_utf8_lossy(&response.body).into_owned());
+    let message = crate::transport::scrub_upstream_text(&message, &[api_key]);
+    let err = ProviderError::classify(status, message);
+    if err.is_retryable() {
+        tracing::warn!(
+            error_type = "server_error",
+            status,
+            "provider error: retryable"
+        );
+    } else {
+        tracing::error!(
+            error_type = "client_error",
+            status,
+            "provider error: non-retryable"
+        );
+    }
+    Err(err)
+}
+
 impl Provider for AnthropicProvider {
     fn profile(&self) -> Option<crate::ProviderProfile> {
         Some(super::policy::profile(&self.model, self.max_output_tokens))
@@ -949,49 +992,7 @@ impl AnthropicProvider {
 
             let http_resp = http.post(&endpoint.url, &headers, &body).await?;
 
-            if http_resp.status != 200 {
-                // Try to parse the error body for a message.
-                let error_message =
-                    serde_json::from_slice::<api_types::ApiErrorResponse>(&http_resp.body)
-                        .map(|e| e.error.message)
-                        .unwrap_or_else(|_| String::from_utf8_lossy(&http_resp.body).into_owned());
-                let error_message =
-                    crate::transport::scrub_upstream_text(&error_message, &[&api_key]);
-
-                // Special handling for 429: extract retry-after header.
-                if http_resp.status == 429 {
-                    let retry_after_ms = http_resp
-                        .headers
-                        .get("retry-after")
-                        .and_then(|v| v.parse::<u64>().ok())
-                        .map(|secs| secs * 1000);
-                    // S010: Log retryable errors at WARN
-                    tracing::warn!(
-                        error_type = "rate_limit",
-                        message = error_message.as_str(),
-                        "provider error: rate limited"
-                    );
-                    return Err(ProviderError::RateLimit { retry_after_ms });
-                }
-
-                let err = ProviderError::classify(http_resp.status, error_message.clone());
-                if err.is_retryable() {
-                    // S010: Log retryable errors at WARN
-                    tracing::warn!(
-                        error_type = "server_error",
-                        message = error_message.as_str(),
-                        "provider error: retryable"
-                    );
-                } else {
-                    // S010: Log non-retryable errors at ERROR
-                    tracing::error!(
-                        error_type = "client_error",
-                        message = error_message.as_str(),
-                        "provider error: non-retryable"
-                    );
-                }
-                return Err(err);
-            }
+            check_http_status(&http_resp, &api_key)?;
 
             // Detect streaming (SSE) vs synchronous JSON response.
             let is_sse = http_resp
@@ -1168,44 +1169,7 @@ impl StreamingProvider for AnthropicProvider {
                 .post_stream(&endpoint.url, &headers, &body, &mut emitter)
                 .await?;
 
-            if http_resp.status != 200 {
-                let error_message =
-                    serde_json::from_slice::<api_types::ApiErrorResponse>(&http_resp.body)
-                        .map(|e| e.error.message)
-                        .unwrap_or_else(|_| String::from_utf8_lossy(&http_resp.body).into_owned());
-                let error_message =
-                    crate::transport::scrub_upstream_text(&error_message, &[&api_key]);
-
-                if http_resp.status == 429 {
-                    let retry_after_ms = http_resp
-                        .headers
-                        .get("retry-after")
-                        .and_then(|v| v.parse::<u64>().ok())
-                        .map(|secs| secs * 1000);
-                    tracing::warn!(
-                        error_type = "rate_limit",
-                        message = error_message.as_str(),
-                        "provider error: rate limited"
-                    );
-                    return Err(ProviderError::RateLimit { retry_after_ms });
-                }
-
-                let err = ProviderError::classify(http_resp.status, error_message.clone());
-                if err.is_retryable() {
-                    tracing::warn!(
-                        error_type = "server_error",
-                        message = error_message.as_str(),
-                        "provider error: retryable"
-                    );
-                } else {
-                    tracing::error!(
-                        error_type = "client_error",
-                        message = error_message.as_str(),
-                        "provider error: non-retryable"
-                    );
-                }
-                return Err(err);
-            }
+            check_http_status(&http_resp, &api_key)?;
 
             let is_sse = http_resp
                 .headers
@@ -4270,11 +4234,10 @@ mod tests {
                 events.iter().any(|event| {
                     event.level == "WARN"
                         && event.current_span.as_deref() == Some("chat")
-                        && event.fields.values().any(|value| {
-                            value.contains("too many requests") || value.contains("rate limited")
-                        })
+                        && event.fields.get("error_type").map(String::as_str) == Some("rate_limit")
+                        && event.fields.get("status").map(String::as_str) == Some("429")
                 }),
-                "expected a WARN provider error event on the chat span with the retryable error details"
+                "expected a WARN provider error event on the chat span with status 429 and category rate_limit"
             );
         }
 
@@ -4314,11 +4277,11 @@ mod tests {
                 events.iter().any(|event| {
                     event.level == "ERROR"
                         && event.current_span.as_deref() == Some("chat")
-                        && event.fields.values().any(|value| {
-                            value.contains("invalid api key") || value.contains("authentication")
-                        })
+                        && event.fields.get("error_type").map(String::as_str)
+                            == Some("client_error")
+                        && event.fields.get("status").map(String::as_str) == Some("401")
                 }),
-                "expected an ERROR provider error event on the chat span with the non-retryable error details"
+                "expected an ERROR provider error event on the chat span with status 401 and category client_error"
             );
         }
     }
