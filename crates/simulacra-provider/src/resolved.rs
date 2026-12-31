@@ -133,6 +133,7 @@ impl ModelRef {
         Ok(ResolvedModel {
             key: key.to_owned(),
             reference: self.clone(),
+            legacy_context: false,
         })
     }
 }
@@ -190,6 +191,7 @@ fn validate_endpoint(value: &str) -> Result<(), ModelError> {
 pub struct ResolvedModel {
     reference: ModelRef,
     key: String,
+    legacy_context: bool,
 }
 
 impl fmt::Debug for ResolvedModel {
@@ -208,6 +210,16 @@ impl ResolvedModel {
             model: model.to_owned(),
         }
         .bind(key)
+    }
+
+    /// Like [`Self::anthropic`], preserving the old runtime's compaction target.
+    /// Match the raw ID, including any vendor prefix. An unrecognized ID
+    /// leaves the target unset for the runtime's 128,000-token fallback.
+    pub fn anthropic_with_legacy_context(model: &str, key: &str) -> Result<Self, ModelError> {
+        Ok(Self {
+            legacy_context: true,
+            ..Self::anthropic(model, key)?
+        })
     }
 
     /// Bind a Chat Completions gateway with host-supplied context estimates.
@@ -267,7 +279,9 @@ impl ResolvedModel {
     pub fn profile(&self) -> ProviderProfile {
         match self.reference.backend {
             #[cfg(feature = "anthropic")]
-            Backend::Anthropic { .. } => crate::anthropic::policy::agent_profile(self.model()),
+            Backend::Anthropic { .. } => {
+                crate::anthropic::policy::agent_profile(self.model(), self.legacy_context)
+            }
             #[cfg(feature = "openai")]
             Backend::Responses { .. } => ProviderProfile {
                 provider_name: self.provider_name(),
@@ -327,6 +341,9 @@ impl ResolvedModel {
                 let mut client = crate::AnthropicProvider::new(&self.key, self.model());
                 if let Some(url) = base_url {
                     client = client.with_base_url(url);
+                }
+                if self.legacy_context {
+                    client = client.with_legacy_context();
                 }
                 if _agent {
                     client = crate::anthropic::policy::agent(client);

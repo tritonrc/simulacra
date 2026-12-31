@@ -280,6 +280,7 @@ pub struct AnthropicProvider {
     model: String,
     http: Box<dyn HttpClient>,
     max_output_tokens: u32,
+    legacy_context: bool,
     prompt_caching: bool,
     history_edits: bool,
     base_url: Option<String>,
@@ -293,10 +294,16 @@ impl AnthropicProvider {
             model: model.into(),
             http: Box::new(ReqwestClient::new()),
             max_output_tokens: output_cap::DEFAULT_MAX_OUTPUT_TOKENS,
+            legacy_context: false,
             prompt_caching: false,
             history_edits: false,
             base_url: None,
         }
+    }
+
+    pub(crate) fn with_legacy_context(mut self) -> Self {
+        self.legacy_context = true;
+        self
     }
 
     /// Per-request output token cap (`max_tokens` on the wire).
@@ -406,6 +413,7 @@ impl AnthropicProvider {
             model: model.into(),
             http,
             max_output_tokens: output_cap::DEFAULT_MAX_OUTPUT_TOKENS,
+            legacy_context: false,
             prompt_caching: false,
             history_edits: false,
             base_url: None,
@@ -1034,7 +1042,11 @@ fn check_http_status(response: &HttpResponse, api_key: &str) -> Result<(), Provi
 
 impl Provider for AnthropicProvider {
     fn profile(&self) -> Option<crate::ProviderProfile> {
-        Some(super::policy::profile(&self.model, self.max_output_tokens))
+        Some(super::policy::profile(
+            &self.model,
+            self.max_output_tokens,
+            self.legacy_context,
+        ))
     }
 
     fn chat_forcing_tool<'a>(

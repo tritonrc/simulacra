@@ -53,17 +53,21 @@ pub fn legacy_context_limit(model: &str) -> Option<u64> {
     )
 }
 
-pub(crate) fn profile(model: &str, cap: u32) -> ProviderProfile {
+pub(crate) fn profile(model: &str, cap: u32, legacy_context: bool) -> ProviderProfile {
     ProviderProfile {
         provider_name: "anthropic",
-        context_token_limit: context_limit(unqualified_model(model), family(model, LONG_CONTEXT)),
+        context_token_limit: if legacy_context {
+            legacy_context_limit(model)
+        } else {
+            context_limit(unqualified_model(model), family(model, LONG_CONTEXT))
+        },
         image_tokens: None,
         max_output_tokens: Some(cap),
     }
 }
 
-pub(crate) fn agent_profile(model: &str) -> ProviderProfile {
-    profile(model, output_cap(model))
+pub(crate) fn agent_profile(model: &str, legacy_context: bool) -> ProviderProfile {
+    profile(model, output_cap(model), legacy_context)
 }
 
 pub(crate) fn agent(client: AnthropicProvider) -> AnthropicProvider {
