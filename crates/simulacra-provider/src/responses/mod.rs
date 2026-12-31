@@ -45,6 +45,19 @@ impl Wire for Responses {
         req.bearer_auth(key)
     }
 
+    async fn throttle(response: reqwest::Response, retry_after_ms: Option<u64>) -> ProviderError {
+        // A slow or incomplete error body must not hold up a known 429.
+        let quota = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            decode::hard_quota(response),
+        );
+        if matches!(quota.await, Ok(true)) {
+            ProviderError::UsageLimit
+        } else {
+            ProviderError::RateLimit { retry_after_ms }
+        }
+    }
+
     fn encode(req: Request<'_>) -> Result<Value, ProviderError> {
         encode::request(req)
     }

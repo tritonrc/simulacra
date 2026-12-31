@@ -11,6 +11,7 @@ openai = []
 gemini = []
 
 [dependencies]
+chrono.workspace = true
 simulacra-types.workspace = true
 reqwest = { workspace = true, features = ["multipart"] }
 tokio.workspace = true

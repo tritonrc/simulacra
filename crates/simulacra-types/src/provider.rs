@@ -74,6 +74,9 @@ pub trait ProviderStreamSink: Send + Sync + 'static {
 pub enum ProviderError {
     #[error("rate limited: retry after {retry_after_ms:?}ms")]
     RateLimit { retry_after_ms: Option<u64> },
+    /// The provider identified a hard account limit. Backoff will not fix it.
+    #[error("Provider usage limit reached. Check the account quota.")]
+    UsageLimit,
     #[error("authentication error: {0}")]
     AuthError(String),
     #[error("bad request: {0}")]
