@@ -60,7 +60,13 @@ impl Stream {
         match kind {
             Some("interaction.created") => {
                 let created = &event["interaction"];
-                self.id = created["id"].as_str().map(str::to_owned);
+                if let Some(value) = created.get("id") {
+                    let id = response::interaction_id(value).map_err(|_| malformed())?;
+                    if self.id.is_some() && self.id != id {
+                        return Err(malformed());
+                    }
+                    self.id = id;
+                }
                 self.model = created["model"].as_str().map(str::to_owned);
             }
             Some("interaction.status_update") => {}
@@ -113,7 +119,7 @@ impl Stream {
         mut interaction: Interaction,
         sink: &mut Events<'_>,
     ) -> Result<ProviderResponse, ProviderError> {
-        if self.id.as_ref().is_some_and(|id| id != &interaction.id) {
+        if self.id.is_some() && self.id != interaction.id {
             return Err(malformed());
         }
         interaction.model = interaction.model.or(self.model);
