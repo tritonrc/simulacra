@@ -48,3 +48,4 @@
 | [S075](S075-resolved-models.md) | A resolved model for an embedded agent | Active | `simulacra-types`, `simulacra-provider` |
 | [S076](S076-openai-responses.md) | OpenAI Responses for embedded agents | Active | `simulacra-provider` |
 | [S077](S077-gemini-interactions.md) | Gemini Interactions for embedded agents | Active | `simulacra-provider` |
+| [S082](S082-edited-history.md) | Omit stale OpenAI metadata after text edits | Active | `simulacra-provider` |

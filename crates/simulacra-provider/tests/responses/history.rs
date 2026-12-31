@@ -1,5 +1,9 @@
 use super::*;
 
+#[path = "../support/hydrated_text.rs"]
+mod hydrated_text;
+use hydrated_text::{HydratedText, use_legacy_text_positions};
+
 fn is_message(item: &Value, role: &str, expected: &str) -> bool {
     let kind = if role == "assistant" {
         "output_text"
@@ -68,6 +72,170 @@ async fn follow_up(assistant: Message) {
             .all(|item| !matches!(item["type"].as_str(), Some("reasoning" | "function_call"))),
         "orphaned reasoning or discarded call was replayed: {input:?}"
     );
+}
+
+const FIRST_SEGMENT: &str = "first ";
+const SECOND_SEGMENT: &str = "second";
+const REPLACEMENT: &str = "new response";
+
+#[tokio::test]
+async fn hydrated_history_preserves_original_items_and_phases() {
+    assert_hydrated_history(HydratedText::Unchanged, 2).await;
+}
+
+#[tokio::test]
+async fn equal_length_replacement_drops_stale_text_metadata() {
+    assert_eq!(
+        REPLACEMENT.len(),
+        FIRST_SEGMENT.len() + SECOND_SEGMENT.len()
+    );
+    assert_hydrated_history(HydratedText::Edited(REPLACEMENT), 2).await;
+}
+
+#[tokio::test]
+async fn equal_length_second_segment_edit_drops_metadata_for_both_segments() {
+    let replacement = "edited";
+    assert_eq!(replacement.len(), SECOND_SEGMENT.len());
+    let text = format!("{FIRST_SEGMENT}{replacement}");
+    assert_hydrated_history(HydratedText::Edited(&text), 2).await;
+}
+
+#[tokio::test]
+async fn hydrated_byte_count_only_markers_drop_unverifiable_text_metadata() {
+    assert_hydrated_history(HydratedText::LegacyMarkers, 2).await;
+}
+
+#[tokio::test]
+async fn removing_the_first_segment_drops_stale_text_metadata() {
+    assert_hydrated_history(HydratedText::Edited(SECOND_SEGMENT), 2).await;
+}
+
+#[tokio::test]
+async fn truncation_marker_drops_stale_text_metadata() {
+    assert_hydrated_history(HydratedText::Edited("\n[…truncated — 12 chars total]"), 2).await;
+}
+
+#[tokio::test]
+async fn removing_all_text_preserves_only_call_metadata() {
+    assert_hydrated_history(HydratedText::Edited(""), 2).await;
+}
+
+#[tokio::test]
+async fn removed_call_does_not_donate_reasoning_to_replacement_text() {
+    assert_hydrated_history(HydratedText::Edited(REPLACEMENT), 1).await;
+}
+
+async fn assert_hydrated_history(text: HydratedText<'_>, call_count: usize) {
+    let reasoning = ["rs_first", "rs_second", "rs_a", "rs_b"].map(|id| {
+        json!({"type":"reasoning","id":id,"encrypted_content":format!("opaque-{id}"),"summary":[]})
+    });
+    let mut first = text_item(FIRST_SEGMENT);
+    first["phase"] = json!("commentary");
+    let mut second = text_item(SECOND_SEGMENT);
+    second["id"] = json!("msg_second");
+    second["phase"] = json!("final_answer");
+    let calls = [
+        function("fc_a", "call_a", r#"{"id":1}"#),
+        function("fc_b", "call_b", r#"{"id":2,"limit":3}"#),
+    ];
+    let output = json!([
+        reasoning[0],
+        first,
+        reasoning[2],
+        calls[0],
+        reasoning[3],
+        calls[1],
+        reasoning[1],
+        second
+    ]);
+    let reply = reply_to(response(output)).await;
+    for block in &reply.message.provider_content {
+        if block.value["type"] != "reasoning" {
+            let stored = block.value.to_string();
+            assert!(
+                !stored.contains(FIRST_SEGMENT) && !stored.contains(SECOND_SEGMENT),
+                "visible text copied into provider metadata: {stored}"
+            );
+        }
+    }
+    let mut assistant: Message =
+        serde_json::from_slice(&serde_json::to_vec(&reply.message).unwrap()).unwrap();
+    let original = format!("{FIRST_SEGMENT}{SECOND_SEGMENT}");
+    assert_eq!(assistant.content, original);
+    assert_eq!(assistant.tool_calls.len(), calls.len());
+
+    let fallback_text = match text {
+        HydratedText::Unchanged => None,
+        HydratedText::Edited(text) => {
+            assistant.content = text.into();
+            Some(text)
+        }
+        HydratedText::LegacyMarkers => {
+            use_legacy_text_positions(&mut assistant, 2);
+            Some(original.as_str())
+        }
+    };
+    assistant.tool_calls.truncate(call_count);
+    let results =
+        [("call_a", "first result"), ("call_b", "second result")].map(|(id, text)| Message {
+            role: Role::Tool,
+            tool_call_id: Some(id.into()),
+            ..user_message(text)
+        });
+    let mut history = vec![user_message("inspect"), assistant];
+    history.extend_from_slice(&results[..call_count]);
+    let sent = send_follow_up(&history).await;
+    let [user, rest @ ..] = sent["input"].as_array().unwrap().as_slice() else {
+        panic!("missing history: {sent}");
+    };
+    assert!(is_message(user, "user", "inspect"), "{user}");
+    assert!(rest.len() >= call_count, "missing tool results: {rest:?}");
+    let (steps, outputs) = rest.split_at(rest.len() - call_count);
+    let tools = if let Some(text) = fallback_text {
+        let (messages, tools): (Vec<_>, Vec<_>) =
+            steps.iter().partition(|item| item["role"] == "assistant");
+        assert_eq!(messages.len(), usize::from(!text.is_empty()), "{rest:?}");
+        if let [message] = messages.as_slice() {
+            assert!(is_message(message, "assistant", text), "{message}");
+            assert!(message["phase"].is_null(), "{message}");
+        }
+        tools
+    } else {
+        let [before_first, first, tools @ .., before_second, second] = steps else {
+            panic!("missing original text segments: {steps:?}");
+        };
+        assert_eq!(before_first, &reasoning[0]);
+        assert!(is_message(first, "assistant", FIRST_SEGMENT));
+        assert_eq!(first["phase"], "commentary");
+        assert_eq!(before_second, &reasoning[1]);
+        assert!(is_message(second, "assistant", SECOND_SEGMENT));
+        assert_eq!(second["phase"], "final_answer");
+        tools.iter().collect()
+    };
+    assert_eq!(tools.len(), 2 * call_count, "{rest:?}");
+    for (i, result) in outputs.iter().enumerate() {
+        let call = tools[2 * i + 1];
+        assert!(
+            steps
+                .windows(2)
+                .any(|pair| pair[0] == reasoning[2 + i] && &pair[1] == call),
+            "{rest:?}"
+        );
+        for field in ["type", "call_id", "name"] {
+            assert_eq!(call[field], calls[i][field], "{field}");
+        }
+        let arguments = [call, &calls[i]].map(|item| {
+            serde_json::from_str::<Value>(item["arguments"].as_str().unwrap()).unwrap()
+        });
+        assert_eq!(arguments[0], arguments[1]);
+        assert_eq!(result["type"], "function_call_output");
+        assert_eq!(result["call_id"], calls[i]["call_id"]);
+        assert!(is_text(
+            &result["output"],
+            "input_text",
+            &results[i].content
+        ));
+    }
 }
 
 async fn replayed_text(

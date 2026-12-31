@@ -1,6 +1,10 @@
 use super::*;
 use simulacra_types::{Message, ProviderContentBlock, Role};
 
+#[path = "../support/hydrated_text.rs"]
+mod hydrated_text;
+use hydrated_text::{HydratedText, use_legacy_text_positions};
+
 pub(super) fn result(id: &str, content: &str) -> Message {
     Message {
         role: Role::Tool,
@@ -207,6 +211,69 @@ async fn forced_parallel_turn_replays_native_and_hydrated_history_without_leaks(
         assert_replayed_turn(&trimmed, &native[..4]);
         assert_results(steps(&trimmed), &results[..1]);
     }
+}
+
+#[tokio::test]
+async fn hydrated_multisegment_history_preserves_unchanged_step_order() {
+    assert_hydrated_multisegment_history(HydratedText::Unchanged).await;
+}
+
+#[tokio::test]
+async fn hydrated_multisegment_history_replays_edited_text_at_first_position() {
+    assert_hydrated_multisegment_history(HydratedText::Edited("first edited")).await;
+}
+
+#[tokio::test]
+async fn hydrated_byte_count_only_markers_replay_text_once_at_first_position() {
+    assert_hydrated_multisegment_history(HydratedText::LegacyMarkers).await;
+}
+
+async fn assert_hydrated_multisegment_history(text: HydratedText<'_>) {
+    let lookup = call("a", "lookup", json!({"q":"one"}));
+    let mut native = vec![
+        json!({"type":"thought","signature":"c2lnbmF0dXJlLUE="}),
+        text_step("model_output", "first "),
+        lookup.clone(),
+        json!({"type":"thought","signature":"c2lnbmF0dXJlLUI="}),
+        text_step("model_output", "second"),
+    ];
+    let tools = [tool("lookup")];
+    let user = user_message("Find both");
+    let fake = upstream(interaction("completed", native.clone()));
+    let reply = resolved(&fake.base_url())
+        .agent()
+        .chat(std::slice::from_ref(&user), &tools, &mut fresh_budget())
+        .await
+        .unwrap();
+    let mut assistant: Message =
+        serde_json::from_slice(&serde_json::to_vec(&reply.message).unwrap()).unwrap();
+    assert_eq!(assistant.content, "first second");
+
+    match text {
+        HydratedText::Unchanged => {}
+        HydratedText::Edited(text) => assistant.content = text.into(),
+        HydratedText::LegacyMarkers => use_legacy_text_positions(&mut assistant, 2),
+    }
+    if !matches!(text, HydratedText::Unchanged) {
+        native[1] = text_step("model_output", &assistant.content);
+        native.pop();
+    }
+    let history = [
+        user,
+        assistant,
+        result("a", "found it"),
+        user_message("Continue"),
+    ];
+    let follow_up = text_upstream();
+    resolved(&follow_up.base_url())
+        .agent()
+        .chat(&history, &tools, &mut fresh_budget())
+        .await
+        .unwrap();
+    let body = wire(&follow_up, 0);
+    assert_replayed_turn(&body, &native);
+    assert_results(steps(&body), &[(&lookup, "found it")]);
+    assert_eq!(steps(&body).len(), native.len() + 3);
 }
 
 pub(super) fn assert_replayed_turn(body: &Value, expected: &[Value]) {
