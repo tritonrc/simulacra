@@ -23,6 +23,18 @@ pub trait HookModule: Send + Sync {
         context: &str,
     ) -> Result<Verdict, HookError>;
 
+    /// Observe verified token usage from a rejected model reply. This
+    /// notification carries only request identity and counts. It cannot
+    /// change the outcome of the call.
+    fn observe_rejected_usage(
+        &self,
+        _agent_id: &str,
+        _request_model: &str,
+        _request_provider: Option<&'static str>,
+        _usage: &simulacra_types::TokenUsage,
+    ) {
+    }
+
     /// Invoke the hook where the caller can wait for it: the `tool_call`
     /// chains a `ToolRegistry` runs. A hook that has to read or write
     /// something before it can answer overrides this; it still answers
