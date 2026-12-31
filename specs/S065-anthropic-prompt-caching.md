@@ -36,14 +36,16 @@ across two calls of one turn, with nothing cached.
 - Both the synchronous and the streaming paths send it.
 - The default five-minute TTL applies.
 - A host that places content changing every wake after a stable transcript
-  marks that content's message with `cache_breakpoint_before()`, an
-  `anthropic` provider-content block. With caching on, the request also puts
-  `cache_control` on the last cacheable block of the API message before it
-  (thinking blocks and empty text cannot carry it), so the next wake can read
-  the transcript back. At most three marked prefixes are honoured, the last
-  three; automatic caching takes the fourth breakpoint. A marked system
+  marks that content's message with `cache_breakpoint_before()`.
+  [S103](S103-cache-boundaries.md) emits this as runtime metadata and
+  still accepts the earlier `anthropic` marker. With caching on, Anthropic
+  requests also put `cache_control` on the preceding API message's last
+  cacheable block. Thinking blocks and empty text cannot carry it. The
+  next wake can then read that prefix. The last three marks apply, since
+  automatic caching takes the fourth breakpoint. A marked system
   message is ignored, since system content leads every request. With caching
-  off the marker adds nothing, and other providers ignore it.
+  off the marker adds nothing to Anthropic requests. S103 defines how
+  other providers handle the same boundary.
 
 ## Assertions
 

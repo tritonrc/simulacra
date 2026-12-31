@@ -9,14 +9,22 @@ use crate::native::{
 
 pub(super) fn request(req: Request<'_>) -> Result<Value, ProviderError> {
     let mut input = Vec::new();
-    for msg in req.messages {
+    let explicit = super::capabilities(req.model).explicit_cache_breakpoints;
+    let mut messages = req.messages.iter().peekable();
+    while let Some(msg) = messages.next() {
         match msg.role {
-            Role::System | Role::User => input.push(json!({"role":msg.role,"content":msg.content})),
-            Role::Assistant => assistant(msg, &mut input),
+            Role::System | Role::User => {
+                let mark = explicit
+                    && messages
+                        .peek()
+                        .is_some_and(|next| crate::cache_boundary::before(next));
+                input.push(json!({"role":msg.role,"content":text_part(&msg.content, mark)}));
+            }
+            Role::Assistant => assistant(msg, &mut input, explicit),
             Role::Tool => {
                 let id = msg.tool_call_id.as_deref().ok_or_else(malformed)?;
                 input.push(json!({
-                    "type":"function_call_output", "call_id":id, "output":tool_output(msg)
+                    "type":"function_call_output", "call_id":id, "output":tool_output(msg, explicit)
                 }));
             }
         }
@@ -48,7 +56,15 @@ pub(super) fn request(req: Request<'_>) -> Result<Value, ProviderError> {
     Ok(body)
 }
 
-fn assistant(msg: &Message, input: &mut Vec<Value>) {
+fn text_part(text: &str, explicit: bool) -> Value {
+    if explicit && !text.is_empty() {
+        json!([{"type":"input_text", "text":text, "prompt_cache_breakpoint":{"mode":"explicit"}}])
+    } else {
+        Value::from(text)
+    }
+}
+
+fn assistant(msg: &Message, input: &mut Vec<Value>, explicit: bool) {
     // Reasoning belongs to the next original output. If that item was
     // removed, no later text or parallel call may inherit its reasoning.
     let mut reasoning = Vec::new();
@@ -65,7 +81,7 @@ fn assistant(msg: &Message, input: &mut Vec<Value>) {
                 continue;
             }
             Part::Text(text, phase) => {
-                let mut item = json!({"role":"assistant", "content":text});
+                let mut item = json!({"role":"assistant", "content":text_part(text, explicit)});
                 if let Some(phase @ ("commentary" | "final_answer")) = phase {
                     item["phase"] = Value::from(phase);
                 }
@@ -81,10 +97,10 @@ fn assistant(msg: &Message, input: &mut Vec<Value>) {
     }
 }
 
-fn tool_output(msg: &Message) -> Value {
+fn tool_output(msg: &Message, explicit: bool) -> Value {
     let mut images = image_sources(msg).peekable();
     if images.peek().is_none() {
-        return Value::from(msg.content.as_str());
+        return text_part(&msg.content, explicit);
     }
     let mut parts = vec![json!({"type":"input_text", "text":msg.content})];
     parts.extend(images.map(image_part));

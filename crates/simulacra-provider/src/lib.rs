@@ -18,6 +18,11 @@ pub fn provider_label(name: &str) -> Option<&'static str> {
 }
 
 #[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
+mod cache_boundary;
+#[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
+pub use cache_boundary::cache_breakpoint_before;
+
+#[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
 mod files;
 #[cfg(any(feature = "anthropic", feature = "openai", feature = "gemini"))]
 pub use files::{ProviderFileError, ProviderFileStore};
@@ -42,7 +47,7 @@ mod tool_pairs;
 mod anthropic;
 
 #[cfg(feature = "anthropic")]
-pub use anthropic::{AnthropicProvider, cache_breakpoint_before, policy::legacy_context_limit};
+pub use anthropic::{AnthropicProvider, policy::legacy_context_limit};
 
 #[cfg(feature = "openai")]
 mod openai;

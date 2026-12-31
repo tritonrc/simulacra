@@ -5,36 +5,8 @@
 //! that content's message, and the request then also caches everything before
 //! it, so the next wake can read the transcript back.
 
-use simulacra_types::{Message, ProviderContentBlock};
-
-const MARKER: &str = "cache_breakpoint_before";
-
 /// Anthropic's limit for one request; automatic caching takes one.
 const MAX_BREAKPOINTS: usize = 4;
-
-/// Marks a message: with prompt caching on, the request caches the prefix that
-/// ends just before it. A marked system message is ignored: system content
-/// leads every request. Other providers ignore it.
-pub fn cache_breakpoint_before() -> ProviderContentBlock {
-    ProviderContentBlock {
-        provider: "anthropic".into(),
-        value: serde_json::json!({ "type": MARKER }),
-    }
-}
-
-pub(crate) fn is_marked(message: &Message) -> bool {
-    message.provider_content.iter().any(is_marker)
-}
-
-/// True when `blocks` carries nothing but markers, which never reach the wire.
-pub(crate) fn only_markers(blocks: &[ProviderContentBlock]) -> bool {
-    blocks.iter().all(is_marker)
-}
-
-fn is_marker(block: &ProviderContentBlock) -> bool {
-    block.provider == "anthropic"
-        && block.value.get("type").and_then(|t| t.as_str()) == Some(MARKER)
-}
 
 /// Whether a request already carrying these breakpoints has room for one more.
 pub(crate) fn has_room(messages: usize, automatic: bool) -> bool {
