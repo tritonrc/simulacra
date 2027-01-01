@@ -39,7 +39,8 @@ and [stateless function calls](https://ai.google.dev/gemini-api/docs/function-ca
   requires_action or completed to ToolUse, incomplete to MaxTokens and
   safety blocks to Refusal. A bad status, failed interaction, malformed
   arguments, duplicate or missing tool id, or missing output cannot
-  become success. Never dispatch partial or refused calls.
+  become success. A completed interaction that holds only thoughts is
+  an empty EndTurn: the model chose to say nothing. Never dispatch partial or refused calls.
 - [ ] Consume streamed SSE in real time, preserving step indexes and
   signatures across step.start, step.delta and step.stop. Handle text,
   thought_signature, full arguments and arguments_delta. Emit correlated

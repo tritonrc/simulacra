@@ -221,9 +221,12 @@ pub(super) fn finish(interaction: Interaction) -> Result<ProviderResponse, Provi
             }
         }
     }
-    if finish_reason == FinishReason::EndTurn
-        && (status == "requires_action" || message.content.is_empty())
-    {
+    let no_output = message.content.is_empty()
+        && !message
+            .provider_content
+            .iter()
+            .any(|block| block.value["type"] == "thought");
+    if finish_reason == FinishReason::EndTurn && (status == "requires_action" || no_output) {
         return Err(malformed());
     }
     Ok(ProviderResponse {
