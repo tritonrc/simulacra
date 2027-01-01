@@ -34,3 +34,11 @@ async fn a_required_action_without_a_call_is_still_rejected() {
         assert!(matches!(reply, Err(ProviderError::Other(_))), "{reply:?}");
     }
 }
+
+#[tokio::test]
+async fn an_empty_output_step_is_still_a_missing_answer() {
+    let body = interaction("completed", vec![text_step("model_output", "")]);
+    for reply in replies(body).await {
+        assert!(matches!(reply, Err(ProviderError::Other(_))), "{reply:?}");
+    }
+}
