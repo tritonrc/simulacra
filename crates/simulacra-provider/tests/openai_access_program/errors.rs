@@ -17,9 +17,17 @@ fn generic(status: u16) -> ProviderError {
     ProviderError::classify(status, format!("provider rejected request (HTTP {status})"))
 }
 
-async fn rejected(mode: &str, status: u16, body: CannedResponse) -> (ProviderError, Capture) {
+async fn rejected(
+    mode: &str,
+    asked: bool,
+    status: u16,
+    body: CannedResponse,
+) -> (ProviderError, Capture) {
     let server = FakeHttpClient::new(body);
-    let model = blue(at(plain(MODEL), &server));
+    let mut model = at(plain(MODEL), &server);
+    if asked {
+        model = blue(model);
+    }
     let (result, recorded) = capture(call(mode, &model)).await;
     let error = result.expect_err("a rejected request");
     assert_eq!(server.requests.lock().unwrap().len(), 1, "{mode} {status}");
@@ -27,18 +35,24 @@ async fn rejected(mode: &str, status: u16, body: CannedResponse) -> (ProviderErr
 }
 
 async fn assert_explained(status: u16, code: &str, words: &[&str]) {
-    for mode in MODES {
+    for (asked, mode) in [false, true]
+        .into_iter()
+        .flat_map(|asked| MODES.map(|mode| (asked, mode)))
+    {
         let body = CannedResponse::json(status, coded(json!(code)));
-        let (error, recorded) = rejected(mode, status, body).await;
+        let (error, recorded) = rejected(mode, asked, status, body).await;
         assert_eq!(
             discriminant(&error),
             discriminant(&generic(status)),
-            "{mode}: {error:?}"
+            "{mode}, asked={asked}: {error:?}"
         );
         assert!(!error.is_retryable(), "{mode}");
         let text = error.to_string().to_lowercase();
         for word in words {
-            assert!(text.contains(word), "{mode}: {word:?} missing in {text:?}");
+            assert!(
+                text.contains(word),
+                "{mode}, asked={asked}: {word:?} missing in {text:?}"
+            );
         }
         let surfaced = format!("{error} {error:?}");
         for private in [PROSE, KEY] {
@@ -50,18 +64,28 @@ async fn assert_explained(status: u16, code: &str, words: &[&str]) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn an_unsupported_model_is_explained_in_our_words() {
-    assert_explained(400, UNSUPPORTED, &["model", "support", "daybreak blue"]).await;
+    assert_explained(
+        400,
+        UNSUPPORTED,
+        &["model", "does not support", "daybreak blue"],
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn an_unapproved_project_is_explained_in_our_words() {
-    assert_explained(403, NOT_ENABLED, &["project", "approv", "daybreak blue"]).await;
+    assert_explained(
+        403,
+        NOT_ENABLED,
+        &["project", "not approved", "daybreak blue"],
+    )
+    .await;
 }
 
 async fn assert_unchanged(status: u16, body: CannedResponse) {
     let sent = String::from_utf8_lossy(&body.body).into_owned();
     for mode in ["agent", "side streamed"] {
-        let (error, _) = rejected(mode, status, body.clone()).await;
+        let (error, _) = rejected(mode, true, status, body.clone()).await;
         let expected = generic(status);
         assert_eq!(discriminant(&error), discriminant(&expected), "{sent}");
         assert_eq!(error.to_string(), expected.to_string(), "{mode} {sent}");

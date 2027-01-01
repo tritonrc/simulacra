@@ -82,3 +82,55 @@ async fn a_missing_or_non_string_program_records_nothing() {
         }
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_reply_rejected_after_decoding_records_no_program() {
+    for mode in ["agent", "agent streamed"] {
+        for (tool, accepted) in [("lookup", true), ("unoffered", false)] {
+            let mut output = reply(Some(json!({"cyber":"standard"})));
+            output["output"] = json!([{"type":"function_call","call_id":"call_access",
+                                       "name":tool,"arguments":"{}","status":"completed"}]);
+            let server = upstream(output);
+            let model = at(plain(MODEL), &server);
+            let (result, recorded) = capture(call(mode, &model)).await;
+            if accepted {
+                result.unwrap();
+                assert_eq!(recorded_program(&recorded), Some("standard"), "{mode}");
+            } else {
+                let error = result.unwrap_err();
+                assert!(
+                    matches!(error, ProviderError::UnofferedTool { .. }),
+                    "{mode}: {error:?}"
+                );
+                assert_eq!(recorded_program(&recorded), None, "{mode}");
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_client_does_not_carry_a_program_into_its_next_call() {
+    for streamed in [false, true] {
+        let named = reply(Some(json!({"cyber":"standard"})));
+        let server = upstream_in_turn(vec![named, reply(None)]);
+        let client = at(plain(MODEL), &server).agent();
+        for expected in [Some("standard"), None] {
+            let messages = [user_message("inspect")];
+            let mut budget = fresh_budget();
+            let (result, recorded) = capture(async {
+                if streamed {
+                    let streaming = client.as_streaming().unwrap();
+                    streaming
+                        .chat_stream(&messages, &[], &mut budget, &NullStreamSink)
+                        .await
+                } else {
+                    client.chat(&messages, &[], &mut budget).await
+                }
+            })
+            .await;
+            result.unwrap();
+            assert_eq!(recorded_program(&recorded), expected, "streamed={streamed}");
+        }
+        assert_eq!(server.requests.lock().unwrap().len(), 2);
+    }
+}

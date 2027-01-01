@@ -9,6 +9,8 @@ mod support;
 #[path = "openai_access_program/telemetry.rs"]
 mod telemetry;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use serde_json::{Value, json};
 use simulacra_provider::{ModelError, ModelRef, ProviderError, ResolvedModel};
 use simulacra_types::{ProviderResponse, ToolDefinition};
@@ -53,7 +55,15 @@ fn reply(access_programs: Option<Value>) -> Value {
 
 /// Answers buffered and streamed requests with the same terminal response.
 fn upstream(reply: Value) -> FakeHttpClient {
+    upstream_in_turn(vec![reply])
+}
+
+/// Serves `replies` in order, repeating the last one.
+fn upstream_in_turn(replies: Vec<Value>) -> FakeHttpClient {
+    let served = AtomicUsize::new(0);
     FakeHttpClient::responding(move |request| {
+        let turn = served.fetch_add(1, Ordering::SeqCst);
+        let reply = &replies[turn.min(replies.len() - 1)];
         let body: Value = serde_json::from_slice(&request.body).unwrap();
         if body["stream"] == true {
             let data = json!({"type":"response.completed","response":reply});
