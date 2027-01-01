@@ -222,7 +222,7 @@ pub(super) fn finish(interaction: Interaction) -> Result<ProviderResponse, Provi
         }
     }
     if finish_reason == FinishReason::EndTurn
-        && (status == "requires_action" || message.content.is_empty())
+        && (status == "requires_action" || message.provider_content.is_empty())
     {
         return Err(malformed());
     }
