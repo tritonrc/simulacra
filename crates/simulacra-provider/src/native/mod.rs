@@ -6,7 +6,7 @@ use std::{future::Future, marker::PhantomData, pin::Pin, time::Instant};
 use reqwest::{RequestBuilder, Url, header};
 use serde_json::Value;
 use simulacra_types::{BudgetExhausted, ProviderStreamSink, StreamingProvider};
-use tracing::Instrument;
+use tracing::{Instrument, Span};
 
 use crate::{
     Message, Provider, ProviderError, ProviderProfile, ProviderResponse, ResourceBudget,
@@ -39,6 +39,10 @@ pub(crate) trait Wire: Default + Send + Sync + 'static {
     ) -> impl Future<Output = ProviderError> + Send {
         std::future::ready(ProviderError::RateLimit { retry_after_ms })
     }
+    /// Any other HTTP error status, for protocols that explain some codes.
+    fn rejection(response: reqwest::Response) -> impl Future<Output = ProviderError> + Send {
+        std::future::ready(rejected(response.status().as_u16()))
+    }
 
     fn encode(req: Request<'_>) -> Result<Value, ProviderError>;
     fn decode(value: Value) -> Reply;
@@ -49,6 +53,12 @@ pub(crate) trait Wire: Default + Send + Sync + 'static {
         event: Value,
         sink: &mut Events<'_>,
     ) -> Result<Option<ProviderResponse>, ProviderError>;
+
+    /// Keep what [`Self::record`] needs from a terminal response body.
+    fn observe(&mut self, _response: &Value) {}
+
+    /// Called only once the reply has been accepted.
+    fn record(&self, _span: &Span) {}
 }
 
 pub(crate) struct Request<'a> {
@@ -67,6 +77,8 @@ pub(crate) struct Native<W> {
     base_url: String,
     profile: ProviderProfile,
     client: reqwest::Client,
+    /// One more top-level field for every request body.
+    pub(crate) body_field: Option<(&'static str, Value)>,
     wire: PhantomData<W>,
 }
 
@@ -83,6 +95,7 @@ impl<W: Wire> Native<W> {
             base_url: base_url.unwrap_or(W::BASE_URL).to_owned(),
             profile,
             client: transport::provider_http_client(transport::READ_IDLE_TIMEOUT),
+            body_field: None,
             wire: PhantomData,
         }
     }
@@ -159,6 +172,9 @@ impl<W: Wire> Native<W> {
             let mut body = W::encode(req)?;
             body["model"] = Value::from(model);
             body["store"] = Value::Bool(false);
+            if let Some((name, value)) = &self.body_field {
+                body[*name] = value.clone();
+            }
             if sink.is_some() {
                 body["stream"] = Value::Bool(true);
             }
@@ -176,16 +192,21 @@ impl<W: Wire> Native<W> {
         if !response.status().is_success() {
             return Err(http_error::<W>(response).await);
         }
+        let mut wire = W::default();
         let reply = if let Some(sink) = sink {
-            sse::read::<W>(response, names.events(sink)).await?
+            sse::read(response, &mut wire, names.events(sink)).await?
         } else {
             let bytes = response
                 .bytes()
                 .await
                 .map_err(transport::read_error("response body"))?;
-            W::decode(serde_json::from_slice(&bytes).map_err(|_| malformed())?)?
+            let value = serde_json::from_slice(&bytes).map_err(|_| malformed())?;
+            wire.observe(&value);
+            W::decode(value)?
         };
-        names.restore(reply)
+        let reply = names.restore(reply)?;
+        wire.record(&span);
+        Ok(reply)
     }
 }
 
@@ -243,6 +264,10 @@ async fn http_error<W: Wire>(response: reqwest::Response) -> ProviderError {
             .map(|seconds| seconds.saturating_mul(1000));
         return W::throttle(response, retry_after_ms).await;
     }
+    W::rejection(response).await
+}
+
+pub(crate) fn rejected(status: u16) -> ProviderError {
     ProviderError::classify(status, format!("provider rejected request (HTTP {status})"))
 }
 

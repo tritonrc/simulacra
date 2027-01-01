@@ -8,7 +8,11 @@ use simulacra_types::ProviderError;
 use super::{Events, Reply, Wire, malformed};
 use crate::transport;
 
-pub(super) async fn read<W: Wire>(mut response: Response, mut sink: Events<'_>) -> Reply {
+pub(super) async fn read<W: Wire>(
+    mut response: Response,
+    state: &mut W,
+    mut sink: Events<'_>,
+) -> Reply {
     let is_sse = response
         .headers()
         .get(CONTENT_TYPE)
@@ -21,7 +25,6 @@ pub(super) async fn read<W: Wire>(mut response: Response, mut sink: Events<'_>) 
         ));
     }
 
-    let mut state = W::default();
     let mut frame = Frame::default();
     let mut line = Vec::new();
     let mut after_cr = false;
