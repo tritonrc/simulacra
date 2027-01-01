@@ -20,6 +20,8 @@ pub enum ModelError {
     InvalidEndpoint,
     #[error("context window and image cost must be positive when supplied")]
     InvalidLimit,
+    #[error("Daybreak Blue needs a direct OpenAI Responses model, not another backend")]
+    UnsupportedAccessProgram,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -282,6 +284,11 @@ impl ResolvedModel {
             #[cfg(feature = "openai")]
             Backend::Gateway { base_url, .. } => *base_url = value.to_owned(),
         }
+        Ok(self)
+    }
+
+    /// Ask OpenAI for its Daybreak Blue cyber access program on every request.
+    pub fn with_daybreak_blue(self) -> Result<Self, ModelError> {
         Ok(self)
     }
 

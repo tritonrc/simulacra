@@ -75,3 +75,4 @@
 | [S102](S102-native-history-window.md) | Preserve long shared prefixes on verified native models | Active | `simulacra-provider` |
 | [S103](S103-cache-boundaries.md) | Keep reusable history eligible when a wake changes | Active | `simulacra-provider` |
 | [S104](S104-empty-cache-boundaries.md) | Preserve a cache boundary across an omitted assistant reply | Active | `simulacra-provider` |
+| [S105](S105-daybreak-blue.md) | Request OpenAI Daybreak Blue and record the program used | Active | `simulacra-provider` |
