@@ -29,7 +29,10 @@ enum Backend {
     #[cfg(feature = "anthropic")]
     Anthropic { base_url: Option<String> },
     #[cfg(feature = "openai")]
-    Responses { base_url: Option<String> },
+    Responses {
+        base_url: Option<String>,
+        daybreak_blue: bool,
+    },
     #[cfg(feature = "gemini")]
     Interactions { base_url: Option<String> },
     #[cfg(feature = "openai")]
@@ -46,7 +49,10 @@ impl Backend {
             #[cfg(feature = "anthropic")]
             "anthropic" => Ok(Self::Anthropic { base_url: None }),
             #[cfg(feature = "openai")]
-            "openai" => Ok(Self::Responses { base_url: None }),
+            "openai" => Ok(Self::Responses {
+                base_url: None,
+                daybreak_blue: false,
+            }),
             #[cfg(feature = "gemini")]
             "gemini" => Ok(Self::Interactions { base_url: None }),
             _ => Err(ModelError::UnsupportedProvider),
@@ -278,7 +284,7 @@ impl ResolvedModel {
             #[cfg(feature = "anthropic")]
             Backend::Anthropic { base_url } => *base_url = Some(value.to_owned()),
             #[cfg(feature = "openai")]
-            Backend::Responses { base_url } => *base_url = Some(value.to_owned()),
+            Backend::Responses { base_url, .. } => *base_url = Some(value.to_owned()),
             #[cfg(feature = "gemini")]
             Backend::Interactions { base_url } => *base_url = Some(value.to_owned()),
             #[cfg(feature = "openai")]
@@ -288,8 +294,15 @@ impl ResolvedModel {
     }
 
     /// Ask OpenAI for its Daybreak Blue cyber access program on every request.
-    pub fn with_daybreak_blue(self) -> Result<Self, ModelError> {
-        Ok(self)
+    pub fn with_daybreak_blue(mut self) -> Result<Self, ModelError> {
+        match &mut self.reference.backend {
+            #[cfg(feature = "openai")]
+            Backend::Responses { daybreak_blue, .. } => {
+                *daybreak_blue = true;
+                Ok(self)
+            }
+            _ => Err(ModelError::UnsupportedAccessProgram),
+        }
     }
 
     pub fn model(&self) -> &str {
@@ -395,13 +408,20 @@ impl ResolvedModel {
                 Box::new(client)
             }
             #[cfg(feature = "openai")]
-            Backend::Responses { ref base_url } => {
-                Box::new(crate::native::Native::<crate::responses::Responses>::new(
+            Backend::Responses {
+                ref base_url,
+                daybreak_blue,
+            } => {
+                let mut client = crate::native::Native::<crate::responses::Responses>::new(
                     &self.key,
                     self.model(),
                     base_url.as_deref(),
                     self.profile(),
-                ))
+                );
+                if daybreak_blue {
+                    client.body_field = Some(crate::responses::daybreak_blue());
+                }
+                Box::new(client)
             }
             #[cfg(feature = "gemini")]
             Backend::Interactions { ref base_url } => {

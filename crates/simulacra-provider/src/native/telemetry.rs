@@ -18,6 +18,8 @@ pub(super) fn span(provider: &'static str, model: &str) -> Span {
         "server.address" = Empty,
         "server.port" = Empty,
         "error.type" = Empty,
+        // A span's fields are fixed here, even those only one wire records.
+        "openai.response.cyber_access_program" = Empty,
     )
 }
 

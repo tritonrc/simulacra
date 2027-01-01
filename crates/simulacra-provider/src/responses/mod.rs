@@ -4,12 +4,12 @@
 
 use std::collections::HashMap;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use simulacra_types::ProviderStreamEvent;
 
 use crate::{
     ProviderError, ProviderResponse,
-    native::{Events, Request, Wire, malformed},
+    native::{Events, Request, Wire, malformed, rejected},
 };
 
 mod decode;
@@ -34,9 +34,14 @@ pub(crate) fn capabilities(model: &str) -> ModelCapabilities {
     }
 }
 
+pub(crate) fn daybreak_blue() -> (&'static str, Value) {
+    ("access_programs", json!({"cyber":"daybreak_blue"}))
+}
+
 #[derive(Default)]
 pub(crate) struct Responses {
     calls: HashMap<u64, PendingCall>,
+    cyber_program: Option<&'static str>,
 }
 
 struct PendingCall {
@@ -65,6 +70,44 @@ impl Wire for Responses {
     async fn throttle(response: reqwest::Response, retry_after_ms: Option<u64>) -> ProviderError {
         let body = crate::openai_quota::read_body(response).await;
         crate::openai_quota::classify(&body, retry_after_ms)
+    }
+
+    async fn rejection(response: reqwest::Response) -> ProviderError {
+        let status = response.status().as_u16();
+        let (code, explanation) = match status {
+            400 => (
+                "unsupported_access_program",
+                "the model does not support Daybreak Blue",
+            ),
+            403 => (
+                "access_program_not_enabled",
+                "the OpenAI project is not approved for Daybreak Blue",
+            ),
+            _ => return rejected(status),
+        };
+        let body = crate::openai_quota::read_body(response).await;
+        if serde_json::from_slice::<Value>(&body).is_ok_and(|body| body["error"]["code"] == code) {
+            ProviderError::classify(status, format!("{explanation} (HTTP {status})"))
+        } else {
+            rejected(status)
+        }
+    }
+
+    // Upstream text must not reach telemetry, so only known names pass.
+    fn observe(&mut self, response: &Value) {
+        self.cyber_program = response["access_programs"]["cyber"]
+            .as_str()
+            .map(|program| match program {
+                "standard" => "standard",
+                "daybreak_blue" => "daybreak_blue",
+                _ => "other",
+            });
+    }
+
+    fn record(&self, span: &tracing::Span) {
+        if let Some(program) = self.cyber_program {
+            span.record("openai.response.cyber_access_program", program);
+        }
     }
 
     fn encode(req: Request<'_>) -> Result<Value, ProviderError> {
@@ -117,6 +160,7 @@ impl Wire for Responses {
                 if event["response"]["status"].as_str() != kind.strip_prefix("response.") {
                     return Err(malformed());
                 }
+                self.observe(&event["response"]);
                 return Self::decode(event["response"].take()).map(Some);
             }
             "response.failed" => return Err(decode::failure(&event["response"]["error"])),

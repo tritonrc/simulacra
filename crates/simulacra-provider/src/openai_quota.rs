@@ -19,8 +19,8 @@ pub(crate) fn is_hard_quota_code(code: &str) -> bool {
     )
 }
 
-/// Only a complete 429 body can identify a hard limit. Discard the entire
-/// prefix on interruption, overflow or timeout and keep the 429 headers.
+/// Only a complete error body can identify its code. Discard the entire
+/// prefix on interruption, overflow or timeout.
 pub(crate) async fn read_body(mut response: reqwest::Response) -> Vec<u8> {
     if response
         .content_length()
