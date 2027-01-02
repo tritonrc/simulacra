@@ -1,6 +1,5 @@
 mod sse_responses {
     use super::*;
-    use std::fmt::Write as _;
     use std::sync::mpsc;
 
     const RESULT: &str = "data:{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n\n";
@@ -9,26 +8,28 @@ mod sse_responses {
         "data:x\n\n".repeat(131_072)
     }
 
-    fn fixed_response(body: &str) -> String {
+    fn fixed_response(body: &str) -> Vec<u8> {
         format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
+        .into_bytes()
     }
 
     // HTTP chunks preserve the splits even when TCP combines writes.
-    fn chunked_response<'a>(chunks: impl IntoIterator<Item = &'a str>) -> String {
-        let mut wire = String::from(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
-        );
+    pub(super) fn chunked_response(chunks: impl IntoIterator<Item = impl AsRef<[u8]>>) -> Vec<u8> {
+        let mut wire = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
         for chunk in chunks {
-            write!(wire, "{:x}\r\n{chunk}\r\n", chunk.len()).unwrap();
+            let chunk = chunk.as_ref();
+            write!(wire, "{:x}\r\n", chunk.len()).unwrap();
+            wire.extend_from_slice(chunk);
+            wire.extend_from_slice(b"\r\n");
         }
-        wire.push_str("0\r\n\r\n");
+        wire.extend_from_slice(b"0\r\n\r\n");
         wire
     }
 
-    fn serve(method: &'static str, response: String) -> (String, thread::JoinHandle<()>) {
+    fn serve(method: &'static str, response: Vec<u8>) -> (String, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}/mcp", listener.local_addr().unwrap());
@@ -59,7 +60,7 @@ mod sse_responses {
                 let request = read_http_request(&mut stream).unwrap();
                 assert!(request.contains(&format!("\"method\":\"{expected}\"")));
                 if expected == method {
-                    stream.write_all(response.as_bytes()).unwrap();
+                    stream.write_all(&response).unwrap();
                     return;
                 }
                 let body = match expected {
@@ -81,7 +82,10 @@ mod sse_responses {
         (url, handle)
     }
 
-    async fn call(response: String, limit: Option<usize>) -> Result<serde_json::Value, McpError> {
+    pub(super) async fn call(
+        response: Vec<u8>,
+        limit: Option<usize>,
+    ) -> Result<serde_json::Value, McpError> {
         let (url, server) = serve("tools/call", response);
         let mut manager = McpManager::new();
         connect_test_server(&mut manager, &url).await;
