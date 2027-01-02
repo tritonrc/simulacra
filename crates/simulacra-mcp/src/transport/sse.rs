@@ -14,7 +14,7 @@ impl McpManager {
         mut response: reqwest::Response,
         server: &str,
     ) -> Result<serde_json::Value, McpError> {
-        let mut accumulated = String::new();
+        let mut buffer = SseBuffer::default();
         let mut received_bytes = 0usize;
         let idle_timeout = std::time::Duration::from_secs(60);
         let mut deadline = tokio::time::Instant::now() + idle_timeout;
@@ -37,12 +37,9 @@ impl McpManager {
                     }
                     // Reset idle timeout on each received chunk.
                     deadline = tokio::time::Instant::now() + idle_timeout;
-                    accumulated.push_str(&String::from_utf8_lossy(&chunk));
+                    buffer.push(&String::from_utf8_lossy(&chunk));
                     // Try to parse complete SSE events from the accumulated buffer.
-                    while let Some((_event_type, event_data, rest)) =
-                        parse_next_sse_event(&accumulated)
-                    {
-                        accumulated = rest;
+                    while let Some((_event_type, event_data)) = buffer.next_event() {
                         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&event_data) {
                             // WARNING 1: JSON-RPC error envelopes must surface
                             // as Err, not be silently returned as Ok.
@@ -78,22 +75,77 @@ impl McpManager {
     }
 }
 
-/// Parse the next complete SSE event from a text buffer.
+/// SSE text received so far, read one event at a time.
 ///
-/// Returns `Some((event_type, data, remaining_text))` if a complete event
-/// (terminated by `\n\n`) is found. Returns `None` if no complete event
-/// is available yet.
-pub(crate) fn parse_next_sse_event(text: &str) -> Option<(Option<String>, String, String)> {
-    // Normalize CRLF to LF before parsing — SSE frames may use either.
-    let text = text.replace("\r\n", "\n");
-    let event_end = text.find("\n\n")?;
-    let event_text = &text[..event_end];
-    let rest = text[event_end + 2..].to_string();
+/// An untrusted server controls how the text splits into events and chunks, so
+/// no byte may be searched or moved again for each later event or chunk.
+#[derive(Default)]
+pub(crate) struct SseBuffer {
+    text: String,
+    /// Where the next event starts.
+    start: usize,
+    /// No event boundary begins between `start` and here.
+    searched: usize,
+    /// A block without data was reached, which ends parsing for good.
+    stopped: bool,
+}
 
+impl SseBuffer {
+    pub(crate) fn push(&mut self, chunk: &str) {
+        if self.stopped {
+            return;
+        }
+        self.text.drain(..self.start);
+        self.searched -= self.start;
+        self.start = 0;
+        self.text.push_str(chunk);
+    }
+
+    /// Return the type and data of the next complete event, or `None` if no
+    /// complete event is available.
+    pub(crate) fn next_event(&mut self) -> Option<(Option<String>, String)> {
+        if self.stopped {
+            return None;
+        }
+        let (block_end, next_start) = self.find_boundary()?;
+        let Some(event) = parse_sse_block(&self.text[self.start..block_end]) else {
+            self.stopped = true;
+            self.text = String::new();
+            return None;
+        };
+        self.start = next_start;
+        self.searched = next_start;
+        Some(event)
+    }
+
+    /// Find the next blank line: LF followed by LF or CRLF. Returns where the
+    /// block before it ends and where the text after it starts.
+    fn find_boundary(&mut self) -> Option<(usize, usize)> {
+        while let Some(offset) = self.text[self.searched..].find('\n') {
+            let line_end = self.searched + offset;
+            match &self.text.as_bytes()[line_end + 1..] {
+                [b'\n', ..] => return Some((line_end, line_end + 2)),
+                [b'\r', b'\n', ..] => return Some((line_end, line_end + 3)),
+                // The next chunk may complete the blank line.
+                [] | [b'\r'] => {
+                    self.searched = line_end;
+                    return None;
+                }
+                _ => self.searched = line_end + 1,
+            }
+        }
+        self.searched = self.text.len();
+        None
+    }
+}
+
+/// Read the event type and data of one event block. Returns `None` if the block
+/// has no data.
+fn parse_sse_block(block: &str) -> Option<(Option<String>, String)> {
     let mut event_type = None;
     let mut data_lines = Vec::new();
 
-    for line in event_text.lines() {
+    for line in block.lines() {
         if let Some(value) = line.strip_prefix("event:") {
             event_type = Some(value.trim().to_string());
         } else if let Some(value) = line.strip_prefix("data:") {
@@ -105,7 +157,7 @@ pub(crate) fn parse_next_sse_event(text: &str) -> Option<(Option<String>, String
         return None;
     }
 
-    Some((event_type, data_lines.join("\n"), rest))
+    Some((event_type, data_lines.join("\n")))
 }
 
 /// Parse SSE event stream text to find the `endpoint` event and extract its data.
