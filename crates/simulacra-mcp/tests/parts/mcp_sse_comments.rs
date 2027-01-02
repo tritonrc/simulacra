@@ -56,6 +56,20 @@ async fn tool_call_reads_the_chunk_after_a_comment() {
 }
 
 #[tokio::test]
+async fn tool_call_reads_an_event_split_after_a_comment() {
+    let _guard = test_guard().await;
+    let (start, end) = RESULT.split_at(2);
+    let with_comment = format!("data:x\n\n: ping\n\n{start}");
+    for chunks in [
+        vec![with_comment.as_str(), end],
+        vec!["data:x\n\n: ping\n", "\r", "\n", RESULT],
+    ] {
+        let result = call(chunked_response(chunks.iter().copied()), None).await;
+        assert_eq!(result.unwrap(), json!({"ok": true}), "{chunks:?}");
+    }
+}
+
+#[tokio::test]
 async fn tool_call_reports_protocol_error_for_comments_only() {
     let _guard = test_guard().await;
     let error = call(fixed_response(": ping\n\n: pong\n\n"), None)
@@ -84,8 +98,7 @@ async fn tools_list_reads_the_result_after_many_comments_promptly() {
         let response = json!({"jsonrpc":"2.0","id":2,"result":{"tools":[{
             "name":"test_tool","description":"test","inputSchema":{"type":"object"}
         }]}});
-        let mut body = ": ping\n\n".repeat(131_072);
-        write!(body, "data: {response}\n\n").unwrap();
+        let body = format!("{}data: {response}\n\n", ": ping\n\n".repeat(131_072));
         let tools = list_from_sse(&body).await.unwrap();
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].name, "test_tool");
