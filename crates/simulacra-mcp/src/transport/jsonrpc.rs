@@ -1,5 +1,5 @@
 use crate::error::McpError;
-use crate::transport::sse::parse_next_sse_event;
+use crate::transport::sse::SseBuffer;
 
 /// Read a non-streaming JSON-RPC response that may be plain JSON or a single
 /// SSE message, per MCP streamable HTTP. The body is refused once it passes
@@ -31,9 +31,9 @@ pub(crate) async fn read_jsonrpc_http_response(
     let trimmed = body.trim_start();
 
     if is_event_stream || trimmed.starts_with("event:") || trimmed.starts_with("data:") {
-        let mut rest = body;
-        while let Some((_event_type, data, remaining)) = parse_next_sse_event(&rest) {
-            rest = remaining;
+        let mut buffer = SseBuffer::default();
+        buffer.push(&body);
+        while let Some((_event_type, data)) = buffer.next_event() {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&data) {
                 return Ok(value);
             }
