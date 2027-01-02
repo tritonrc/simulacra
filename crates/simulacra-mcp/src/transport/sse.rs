@@ -77,7 +77,7 @@ impl McpManager {
 
 /// SSE bytes received so far, read one event at a time.
 ///
-/// An untrusted server controls how the text splits into events and chunks, so
+/// An untrusted server controls how the bytes split into events and chunks, so
 /// no byte may be searched or moved again for each later event or chunk.
 #[derive(Default)]
 pub(crate) struct SseBuffer {
@@ -102,7 +102,7 @@ impl SseBuffer {
     pub(crate) fn next_event(&mut self) -> Option<(Option<String>, String)> {
         loop {
             let (block_end, next_start) = self.find_boundary()?;
-            // Decoded only once whole: a chunk can end inside a character.
+            // Decode whole blocks only: a chunk can end inside a character.
             let block = String::from_utf8_lossy(&self.bytes[self.start..block_end]);
             let event = parse_sse_block(&block);
             self.start = next_start;
@@ -114,7 +114,7 @@ impl SseBuffer {
     }
 
     /// Find the next blank line: LF followed by LF or CRLF. Returns where the
-    /// block before it ends and where the text after it starts.
+    /// block before it ends and where the bytes after it start.
     fn find_boundary(&mut self) -> Option<(usize, usize)> {
         while let Some(offset) = self.bytes[self.searched..]
             .iter()
