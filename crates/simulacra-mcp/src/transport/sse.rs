@@ -86,36 +86,29 @@ pub(crate) struct SseBuffer {
     start: usize,
     /// No event boundary begins between `start` and here.
     searched: usize,
-    /// A block without data was reached, which ends parsing for good.
-    stopped: bool,
 }
 
 impl SseBuffer {
     pub(crate) fn push(&mut self, chunk: &str) {
-        if self.stopped {
-            return;
-        }
         self.text.drain(..self.start);
         self.searched -= self.start;
         self.start = 0;
         self.text.push_str(chunk);
     }
 
-    /// Return the type and data of the next complete event, or `None` if no
-    /// complete event is available.
+    /// Return the type and data of the next complete event that has data, or
+    /// `None` if no such event is available. Blocks without data, such as
+    /// keep-alive comments, are skipped.
     pub(crate) fn next_event(&mut self) -> Option<(Option<String>, String)> {
-        if self.stopped {
-            return None;
+        loop {
+            let (block_end, next_start) = self.find_boundary()?;
+            let event = parse_sse_block(&self.text[self.start..block_end]);
+            self.start = next_start;
+            self.searched = next_start;
+            if event.is_some() {
+                return event;
+            }
         }
-        let (block_end, next_start) = self.find_boundary()?;
-        let Some(event) = parse_sse_block(&self.text[self.start..block_end]) else {
-            self.stopped = true;
-            self.text = String::new();
-            return None;
-        };
-        self.start = next_start;
-        self.searched = next_start;
-        Some(event)
     }
 
     /// Find the next blank line: LF followed by LF or CRLF. Returns where the
