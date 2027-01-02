@@ -32,7 +32,7 @@ pub(crate) async fn read_jsonrpc_http_response(
 
     if is_event_stream || trimmed.starts_with("event:") || trimmed.starts_with("data:") {
         let mut buffer = SseBuffer::default();
-        buffer.push(&body);
+        buffer.push(body.as_bytes());
         while let Some((_event_type, data)) = buffer.next_event() {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&data) {
                 return Ok(value);
