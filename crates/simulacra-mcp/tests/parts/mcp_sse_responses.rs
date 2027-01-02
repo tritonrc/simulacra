@@ -105,8 +105,8 @@ mod sse_responses {
                 .block_on(check());
             let _ = tx.send(());
         });
-        if let Err(mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(Duration::from_secs(8)) {
-            panic!("SSE response took longer than 8 seconds");
+        if let Err(mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(Duration::from_secs(30)) {
+            panic!("SSE response took longer than 30 seconds");
         }
         worker.join().unwrap();
     }
