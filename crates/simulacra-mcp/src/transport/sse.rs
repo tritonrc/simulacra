@@ -37,7 +37,7 @@ impl McpManager {
                     }
                     // Reset idle timeout on each received chunk.
                     deadline = tokio::time::Instant::now() + idle_timeout;
-                    buffer.push(&String::from_utf8_lossy(&chunk));
+                    buffer.push(&chunk);
                     // Try to parse complete SSE events from the accumulated buffer.
                     while let Some((_event_type, event_data)) = buffer.next_event() {
                         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&event_data) {
@@ -75,13 +75,13 @@ impl McpManager {
     }
 }
 
-/// SSE text received so far, read one event at a time.
+/// SSE bytes received so far, read one event at a time.
 ///
 /// An untrusted server controls how the text splits into events and chunks, so
 /// no byte may be searched or moved again for each later event or chunk.
 #[derive(Default)]
 pub(crate) struct SseBuffer {
-    text: String,
+    bytes: Vec<u8>,
     /// Where the next event starts.
     start: usize,
     /// No event boundary begins between `start` and here.
@@ -89,11 +89,11 @@ pub(crate) struct SseBuffer {
 }
 
 impl SseBuffer {
-    pub(crate) fn push(&mut self, chunk: &str) {
-        self.text.drain(..self.start);
+    pub(crate) fn push(&mut self, chunk: &[u8]) {
+        self.bytes.drain(..self.start);
         self.searched -= self.start;
         self.start = 0;
-        self.text.push_str(chunk);
+        self.bytes.extend_from_slice(chunk);
     }
 
     /// Return the type and data of the next complete event that has data, or
@@ -102,7 +102,9 @@ impl SseBuffer {
     pub(crate) fn next_event(&mut self) -> Option<(Option<String>, String)> {
         loop {
             let (block_end, next_start) = self.find_boundary()?;
-            let event = parse_sse_block(&self.text[self.start..block_end]);
+            // Decoded only once whole: a chunk can end inside a character.
+            let block = String::from_utf8_lossy(&self.bytes[self.start..block_end]);
+            let event = parse_sse_block(&block);
             self.start = next_start;
             self.searched = next_start;
             if event.is_some() {
@@ -114,9 +116,12 @@ impl SseBuffer {
     /// Find the next blank line: LF followed by LF or CRLF. Returns where the
     /// block before it ends and where the text after it starts.
     fn find_boundary(&mut self) -> Option<(usize, usize)> {
-        while let Some(offset) = self.text[self.searched..].find('\n') {
+        while let Some(offset) = self.bytes[self.searched..]
+            .iter()
+            .position(|&byte| byte == b'\n')
+        {
             let line_end = self.searched + offset;
-            match &self.text.as_bytes()[line_end + 1..] {
+            match &self.bytes[line_end + 1..] {
                 [b'\n', ..] => return Some((line_end, line_end + 2)),
                 [b'\r', b'\n', ..] => return Some((line_end, line_end + 3)),
                 // The next chunk may complete the blank line.
@@ -127,7 +132,7 @@ impl SseBuffer {
                 _ => self.searched = line_end + 1,
             }
         }
-        self.searched = self.text.len();
+        self.searched = self.bytes.len();
         None
     }
 }
