@@ -111,6 +111,8 @@ mod sse_responses {
         worker.join().unwrap();
     }
 
+    include!("mcp_sse_comments.rs");
+
     #[tokio::test]
     async fn tools_list_skips_many_non_json_events_promptly() {
         let _guard = test_guard().await;
