@@ -112,15 +112,20 @@ mod sse_responses {
     }
 
     #[tokio::test]
-    async fn tools_list_rejects_many_non_json_events_promptly() {
+    async fn tools_list_skips_many_non_json_events_promptly() {
         let _guard = test_guard().await;
         promptly(|| async {
-            let (url, server) = serve("tools/list", fixed_response(&tiny_events()));
+            let listed = json!({"jsonrpc":"2.0","id":2,"result":{"tools":[{
+                "name":"test_tool","description":"test","inputSchema":{"type":"object"}
+            }]}});
+            let body = format!("{}data:{listed}\n\n", tiny_events());
+            let (url, server) = serve("tools/list", fixed_response(&body));
             let mut manager = McpManager::new();
             manager.connect(&url, Some("http")).await.unwrap();
-            let result = manager.list_tools_for_server("127.0.0.1").await;
+            let tools = manager.list_tools_for_server("127.0.0.1").await.unwrap();
             server.join().unwrap();
-            assert!(matches!(result, Err(McpError::ConnectionFailed(_))));
+            assert_eq!(tools.len(), 1);
+            assert_eq!(tools[0].name, "test_tool");
         });
     }
 
@@ -159,14 +164,39 @@ mod sse_responses {
     }
 
     #[tokio::test]
-    async fn tool_call_handles_split_event_boundary_and_split_crlf() {
+    async fn tool_call_handles_every_split_of_an_event_boundary() {
         let _guard = test_guard().await;
-        let body = RESULT.trim_end();
-        for (left, right) in [("\n", "\n"), ("\r", "\n\r\n"), ("\r\n\r", "\n")] {
-            let first = format!("{body}{left}");
-            let response = chunked_response([first.as_str(), right]);
-            assert_eq!(call(response, None).await.unwrap(), json!({"ok":true}));
+        let event = RESULT.trim_end();
+        for ending in ["\n\n", "\r\n\r\n", "\r\n\n", "\n\r\n"] {
+            // Each bit of `splits` says whether a chunk ends after that byte.
+            for splits in 0..1usize << (ending.len() - 1) {
+                let mut chunks = vec![event];
+                let mut from = 0;
+                for to in 1..=ending.len() {
+                    if to == ending.len() || splits & (1 << (to - 1)) != 0 {
+                        chunks.push(&ending[from..to]);
+                        from = to;
+                    }
+                }
+                assert_eq!(
+                    call(chunked_response(chunks.iter().copied()), None)
+                        .await
+                        .unwrap(),
+                    json!({"ok":true}),
+                    "{chunks:?}"
+                );
+            }
         }
+    }
+
+    #[tokio::test]
+    async fn tool_call_reports_an_error_sent_before_a_result() {
+        let _guard = test_guard().await;
+        let body = format!(
+            "data:{{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{{\"code\":-32000,\"message\":\"refused\"}}}}\n\n{RESULT}"
+        );
+        let error = call(fixed_response(&body), None).await.unwrap_err();
+        assert!(error.to_string().contains("refused"), "{error}");
     }
 
     #[tokio::test]
